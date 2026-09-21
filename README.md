@@ -269,6 +269,18 @@ Built against the real NousResearch Hermes plugin system.
 
 Hermes documents hook and middleware failures as fail-open. CBrain catches control failures inside the hook and returns a valid blocking directive. The mandatory launcher prevents silent startup without enforcement.
 
+### Experimental Muse Enterprise Bridge
+
+The [Muse bridge](integrations/muse/README.md) accepts custom API/CLI proposals
+through an authenticated enterprise service and routes them into the existing
+PrivateVault execution gateway. It binds identity server-side, rejects caller
+authority and transport fields, and admits each invocation once durably.
+
+This is an application-defined connector contract. Live Meta Muse compatibility
+has not been tested; it does not intercept Muse's built-in tools or extend
+Sentinel. The guide separates implemented code, conformance tests, and remaining
+deployment work.
+
 ### GBrain Integration
 
 Built against the real Garry Tan GBrain repository and MCP server.
