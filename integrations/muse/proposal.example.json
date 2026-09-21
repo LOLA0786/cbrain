@@ -1,0 +1,7 @@
+{
+  "tool_name": "set_discount",
+  "arguments": {
+    "opportunity_id": "opp-demo",
+    "discount_bps": 1800
+  }
+}
