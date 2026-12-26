@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from cbrain.execution.planner import ToolRoute
 from cbrain.execution.tls import PeerIdentityError, require_peer_identity
@@ -189,7 +190,7 @@ def _env_or_text(raw: Mapping[str, Any], key: str, env: str) -> str:
 
 
 def _localhost(url: str) -> bool:
-    return url.startswith(("http://localhost", "http://127.0.0.1"))
+    return urlsplit(url).hostname in {"localhost", "127.0.0.1"}
 
 
 __all__ = ["ConfigurationError", "DeploymentConfig", "load"]

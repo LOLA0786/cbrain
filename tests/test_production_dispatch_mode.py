@@ -114,3 +114,16 @@ def test_config_example_is_production_sidecar() -> None:
     config = load(Path("deploy/config.example.json"))
     assert config.environment == "production"
     assert config.dispatch_mode == "sidecar"
+
+
+@pytest.mark.parametrize(
+    "host", ["localhost.evil.example", "127.0.0.1.evil.example", "localhost@evil"]
+)
+def test_only_localhost_itself_may_be_plain_http(tmp_path: Path, host: str) -> None:
+    raw = json.loads(Path("deploy/config.example.json").read_text())
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(raw | {"privatevault_base_url": f"http://{host}:8080"}))
+    with pytest.raises(ConfigurationError, match="must be https"):
+        load(path)
+    path.write_text(json.dumps(raw | {"privatevault_base_url": "http://localhost:8"}))
+    assert load(path)
