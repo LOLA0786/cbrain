@@ -27,6 +27,8 @@ Evidence levels:
 | HTTP 202 is pending acceptance, not completion | `reference-target` | `tests/test_governed_po_idempotency.py::test_http_202_is_pending_acceptance_not_confirmed` |
 | Uncertain PO create reconciles by business key; no blind resubmit | `reference-target` | `tests/test_governed_po_idempotency.py` |
 | Unapproved REVIEW never mints or executes | `real-server` | `tests/test_privatevault_http_contract.py::test_unapproved_review_cannot_mint_and_never_calls_authorize` |
+| An action that needs a person runs only with their signed approval of exactly its arguments, and at most once | `real-server` | `tests/test_owner_approval.py` |
+| When it is not known whether an approved action ran, it is not run again | `real-server` | `tests/test_owner_approval.py::test_an_action_that_may_have_run_is_not_run_again` |
 | We do **not** claim exactly-once purchase delivery | — | Explicit non-claim; INDETERMINATE + reconcile |
 | Production config refuses in-process dispatch | `unit` | `tests/test_production_dispatch_mode.py` |
 | Computer-use navigate enters GovernedRuntime; model never sees URL | `unit` | `tests/test_computer_use.py` |

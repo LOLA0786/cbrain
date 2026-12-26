@@ -125,13 +125,14 @@ def pinned_privatevault_server(
     loop_events_required: bool = False,
     secure_profile: bool = False,
     operations: Sequence[Mapping[str, Any]] = (),
+    approvers: Path | None = None,
 ) -> Iterator[PinnedServer]:
     """Start the pinned server with one full-scope API key per agent.
 
     `grants` maps agent_id -> capabilities that agent is granted. Any other
     capability is not covered by a grant and the pinned engine answers
     REQUIRE_APPROVAL. `blocked_capabilities` are written into a policy file
-    with outcome `block`.
+    with outcome `block`. `approvers` is the bundle of who may approve.
     """
     keyring = ServerKeyring(
         execution=SigningKey.generate(),
@@ -202,6 +203,9 @@ def pinned_privatevault_server(
     )
     monkeypatch.setenv("PV_TRUST_BUNDLE", str(tmp_path / "trust-bundle.json"))
     monkeypatch.delenv("PV_ALLOW_NO_AUTH", raising=False)
+    monkeypatch.delenv("PV_APPROVER_TRUST_BUNDLE", raising=False)
+    if approvers is not None:
+        monkeypatch.setenv("PV_APPROVER_TRUST_BUNDLE", str(approvers))
     presenters = {
         agent_id: "sha256:" + hashlib.sha256(agent_id.encode()).hexdigest()
         for agent_id in (grants if secure_profile else ())

@@ -84,6 +84,15 @@ main
 - Requires a full-scope key
 - PrivateVault validates key scope and registry identity server-side
 
+### A Person's Approval
+
+- When PrivateVault says that a person must approve, the exact action is stored
+  as a question (`cbrain/execution/approval.py`) and nothing runs
+- The person signs that action elsewhere. The key never comes to CBrain
+- PrivateVault checks the signature, who signed, the arguments and the time, and
+  takes each approval once. CBrain decides none of this
+- An action whose outcome is unknown is not asked for or run again
+
 ### Exact-Byte Dispatch Contract
 
 `PreparedDispatch` binds execution to:

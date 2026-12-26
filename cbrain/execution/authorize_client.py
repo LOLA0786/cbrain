@@ -66,23 +66,19 @@ class EvidenceDigests:
     digests, seals them into the permit and its mint-binding digest, and
     echoes them back; it does not resolve them against a stored artifact.
     They therefore must come from deployment configuration that names real
-    evidence, never be generated here. `decision_receipt_digest` is not a
-    member: it is derived from the sealed decision record and the server
-    refuses any other value.
+    evidence, never be generated here. `decision_receipt_digest` and
+    `approval_artifact_digest` are not members: they come from the sealed
+    decision record and the server refuses any other value.
     """
 
     authority_receipt_digest: str
     state_snapshot_digest: str
     policy_bundle_digest: str
     obligations_digest: str
-    approval_artifact_digest: str | None = None
 
     def __post_init__(self) -> None:
         for name in _EVIDENCE_FIELDS:
             _require_digest(getattr(self, name), name)
-
-        if self.approval_artifact_digest is not None:
-            _require_digest(self.approval_artifact_digest, "approval_artifact_digest")
 
 
 class PrivateVaultAuthorizationClient:
@@ -144,12 +140,11 @@ class PrivateVaultAuthorizationClient:
             "expected_wire_bytes_length": len(prepared.wire_bytes),
             "expected_peer_identity_digest": _digest(prepared.peer_identity_bytes),
             "decision_receipt_digest": decision_receipt_digest,
-            "approval_artifact_digest": None,
+            "approval_artifact_digest": _sealed_approval(decision),
         }
         if self._digests is not None:
             for name in _EVIDENCE_FIELDS:
                 body[name] = getattr(self._digests, name)
-            body["approval_artifact_digest"] = self._digests.approval_artifact_digest
         if self._presenter is not None:
             body["presenter_identity_digest"] = self._presenter
         events = self._security_events(
@@ -333,6 +328,17 @@ def _sealed_allow_reference(
         raise AuthorizationRefused("sealed record answers a different request")
 
     return decision_id, record_hash
+
+
+def _sealed_approval(decision: PrivateVaultDecision) -> str | None:
+    """The person's approval that this ALLOW rests on, as PrivateVault sealed it."""
+    record = decision.record
+    if record.get("triggered_by") != "approval":
+        return None
+    digest = record.get("approval_ref")
+    if not isinstance(digest, str) or _SHA256_PREFIXED.fullmatch(digest) is None:
+        raise AuthorizationRefused("the approved decision does not name its approval")
+    return digest
 
 
 def _require_wire_matches_action(planned: PlannedDispatch) -> None:
