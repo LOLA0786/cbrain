@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from cbrain.deploy.config import ConfigurationError
 from cbrain.desk.cli import load, main
 from cbrain.desk.notify import Notifier, post_to
 from cbrain.desk.people import DeskError, People, number_of
+from cbrain.desk.rules import Rules
 from cbrain.desk.wording import Wording, duration, fill, rupees, visible
 from cbrain.execution.approval import QuestionState, SqliteApprovals
 
@@ -107,15 +109,14 @@ class Office:
         self.approvals = SqliteApprovals(
             folder / "approvals.db", ttl_seconds=3600, clock=lambda: self.now
         )
-        self.app = create_app(
-            Desk(
-                origin=ORIGIN,
-                people=self.people,
-                approvals=self.approvals,
-                wording=Wording(WORDING),
-                clock=lambda: self.now,
-            )
+        self.desk = Desk(
+            origin=ORIGIN,
+            people=self.people,
+            approvals=self.approvals,
+            wording=Wording(WORDING),
+            clock=lambda: self.now,
         )
+        self.app = create_app(self.desk)
         self.root = folder / "desk/root.key"
 
     def phone(self, principal: str = OWNER) -> Phone:
@@ -189,7 +190,7 @@ def test_what_the_phone_signs_is_what_privatevault_wants(office):
     assert phone.answer(draft).json() == {"state": "APPROVED"}
 
     with office.people._change() as db:
-        ((seen, signed),) = db.execute("SELECT presentation, approval FROM answers")
+        ((seen, signed),) = db.execute("SELECT presentation, approval FROM signatures")
     kept = json.loads(signed)
     report = approval_v01.verify_approval_for_execution(
         kept["request"],
@@ -257,6 +258,119 @@ def test_only_the_first_of_two_answers_counts(office):
 def test_there_is_only_yes_and_no(office, decision):
     office.ask()
     assert office.phone().draft(decision=decision).status_code == 400
+
+
+def test_a_question_from_before_there_were_two_signatures_is_still_read(office):
+    office.ask()
+    phone = office.phone()
+    phone.answer(phone.draft().json())
+    path = office.approvals._path
+    with sqlite3.connect(path) as db:
+        # As the first version wrote it: one approval and no decision.
+        db.execute("ALTER TABLE approval_questions DROP COLUMN decision_id")
+        db.execute(
+            "UPDATE approval_questions SET approval=json_extract(approval,'$[0]')"
+        )
+    again = SqliteApprovals(path, ttl_seconds=60, clock=lambda: office.now)
+    question = again.question("r-1")
+    assert (question.signed_by, question.decision_id) == ((OWNER,), None)
+
+
+# ------------------------------------------------------------- who may see what
+
+
+@pytest.fixture()
+def bank(office, tmp_path):
+    """Two of three people, one of them the owner."""
+    second, third = "cfo@company.example", "clerk@company.example"
+    policy = tmp_path / "policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "spec": "pv-approval-policy/0.1",
+                "approvers": {
+                    OWNER: {"roles": ["owner"]},
+                    second: {"roles": ["cfo"]},
+                    third: {"roles": ["clerk"]},
+                },
+                "rules": [
+                    {
+                        "capability": HOLD,
+                        "min_approvals": 2,
+                        "roles": ["owner", "cfo"],
+                        "require": {"owner": 1},
+                    },
+                    {"capability": "x", "min_approvals": 1, "roles": ["clerk"]},
+                ],
+            }
+        )
+    )
+    office.desk.rules = Rules(str(policy))
+    office.ask()
+    return [office.phone(who) for who in (OWNER, second, third)]
+
+
+def seen_by(phone) -> list[Any]:
+    waiting: list[Any] = phone.post("questions", {"language": "en"}).json()["waiting"]
+    return waiting
+
+
+def test_two_have_to_sign_and_the_third_is_not_asked(office, bank):
+    owner, cfo, clerk = bank
+    assert seen_by(clerk) == []
+    assert clerk.draft().json()["code"] == "not_yours"
+    assert seen_by(owner)[0]["needed"] == 2
+
+    assert cfo.answer(cfo.draft().json()).json() == {"state": "WAITING"}
+    (question,) = seen_by(cfo)
+    assert question["yours"] is True and question["signed_by"] == ["Mr Sharma"]
+    assert seen_by(owner)[0]["yours"] is False
+    # Once more by the same person is not a second person.
+    assert cfo.answer(cfo.draft().json()).json()["code"] == "answered"
+    assert office.state() is QuestionState.WAITING
+
+    draft = owner.draft().json()
+    # The first signature has to be good as long as the last one may take.
+    assert draft["artifact"]["expires_at"] == "2026-12-26T10:00:00Z"
+    assert owner.answer(draft).json() == {"state": "APPROVED"}
+
+
+def test_two_of_the_wrong_kind_are_not_enough(office, bank, tmp_path):
+    owner, cfo, _ = bank
+    other = "cfo2@company.example"
+    policy = json.loads((tmp_path / "policy.json").read_text())
+    policy["approvers"][other] = {"roles": ["cfo"]}
+    (tmp_path / "policy.json").write_text(json.dumps(policy))
+    office.desk.rules = Rules(str(tmp_path / "policy.json"))
+    for phone in (cfo, office.phone(other)):
+        assert phone.answer(phone.draft().json()).json() == {"state": "WAITING"}
+    assert owner.answer(owner.draft().json()).json() == {"state": "APPROVED"}
+
+
+def test_a_no_after_a_yes_ends_it(office, bank):
+    owner, cfo, _ = bank
+    cfo.answer(cfo.draft().json())
+    assert owner.answer(owner.draft(decision="DENY").json()).json() == {
+        "state": "REFUSED"
+    }
+    (past,) = cfo.post("questions", {"language": "en"}).json()["recent"]
+    assert past["state"] == "REFUSED"
+
+
+def test_the_phone_says_what_it_is(office):
+    phone = Phone(office)
+    code = office.people.invite(OWNER, "Mr Sharma")
+    document = {"spec": ENROL_SPEC, "origin": ORIGIN, "code": code}
+    body = {
+        "code": code,
+        "public_key": phone.public_key,
+        "signature": phone.sign(document),
+        "device": "iPhone\x00, Safari" + "x" * 200,
+    }
+    assert phone.post("enrol", body | {"device": 7}).status_code == 400
+    assert phone.post("enrol", body).status_code == 200
+    ((person, _),) = office.people.people()
+    assert person.device.startswith("iPhone, Safari") and len(person.device) == 80
 
 
 # --------------------------------------------------------------------- the phones

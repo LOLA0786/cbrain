@@ -27,80 +27,142 @@
       "sender": { "hinglish": "Mail kahan se aaya", "hi": "मेल कहाँ से आया", "en": "Mail came from" }
     }
   },
-  "payments.vendor.accept_account": {
+  "payments.accept_account.*": {
     "hinglish": {
-      "ask": "{vendor_name} ka bank account alag dikh raha hai. Ab {account} par paisa bhejna theek hai?",
+      "ask": "{vendor_name} ka bank account alag dikh raha hai. Naye account par paisa bhejna theek hai?",
       "yes": "Haan, naya account sahi hai",
       "no": "Nahi, paisa mat bhejo",
       "note": "Pehle vendor ko unke purane number par phone karein. Mail ya bill par likhe naye number par nahi."
     },
     "hi": {
-      "ask": "{vendor_name} का बैंक खाता अलग दिख रहा है। अब {account} में पैसा भेजना ठीक है?",
+      "ask": "{vendor_name} का बैंक खाता अलग दिख रहा है। नए खाते में पैसा भेजना ठीक है?",
       "yes": "हाँ, नया खाता सही है",
       "no": "नहीं, पैसा मत भेजो",
       "note": "पहले वेंडर को उनके पुराने नंबर पर फ़ोन करें। मेल या बिल पर लिखे नए नंबर पर नहीं।"
     },
     "en": {
-      "ask": "{vendor_name} is to be paid on another bank account. May money go to {account}?",
+      "ask": "{vendor_name} is to be paid on another bank account. May money go to it?",
       "yes": "Yes, the new account is right",
       "no": "No, send no money",
       "note": "First call the vendor on the number you already had. Not on a new one from a mail or a bill."
     },
     "labels": {
-      "account": { "hinglish": "Naya account number", "hi": "नया खाता नंबर", "en": "New account number" },
-      "ifsc": { "hinglish": "IFSC", "hi": "IFSC", "en": "IFSC" },
       "vendor_name": { "hinglish": "Vendor", "hi": "वेंडर", "en": "Vendor" },
-      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" },
+      "to_be_paid": { "hinglish": "Kitna paisa jaana hai", "hi": "कितना पैसा जाना है", "en": "To be paid" },
       "old_account": { "hinglish": "Ab tak ka account", "hi": "अब तक का खाता", "en": "Account until now" },
+      "account": { "hinglish": "Naya account", "hi": "नया खाता", "en": "New account" },
+      "ifsc": { "hinglish": "IFSC", "hi": "IFSC", "en": "IFSC" },
+      "until_now": { "hinglish": "Ab tak ki limit", "hi": "अब तक की सीमा", "en": "Limit until now" },
+      "up_to_paise": { "hinglish": "Itne tak ki manzoori", "hi": "इतने तक की मंज़ूरी", "en": "Approved up to" },
       "looks_like": { "hinglish": "Naam isse milta hai", "hi": "नाम इससे मिलता है", "en": "The name looks like" },
       "hint": { "hinglish": "Dhyan dein", "hi": "ध्यान दें", "en": "Please note" },
-      "to_be_paid": { "hinglish": "Kitna paisa jaana hai", "hi": "कितना पैसा जाना है", "en": "To be paid" },
+      "firm_name": { "hinglish": "Company", "hi": "कंपनी", "en": "Company" },
+      "plant": { "hinglish": "Plant", "hi": "प्लांट", "en": "Plant" },
       "name_there": { "hinglish": "Wahan likha naam", "hi": "वहाँ लिखा नाम", "en": "Name written there" },
-      "found_in": { "hinglish": "Kahan mila", "hi": "कहाँ मिला", "en": "Found in" }
+      "found_in": { "hinglish": "Kahan mila", "hi": "कहाँ मिला", "en": "Found in" },
+      "checked_by": { "hinglish": "Kisne check kiya", "hi": "किसने जाँचा", "en": "Checked by" },
+      "firm": { "hinglish": "Company ka code", "hi": "कंपनी का कोड", "en": "Company code" },
+      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" }
     },
     "values": {
       "IFSC_ONLY": { "hinglish": "Account number wahi hai, sirf IFSC alag hai. Bank merge ya branch badli ho sakti hai.", "hi": "खाता नंबर वही है, सिर्फ़ IFSC अलग है। बैंक मर्ज या शाखा बदली हो सकती है।", "en": "The number is the same, only the IFSC differs. Their bank may have merged or moved." },
       "ZEROS_LOST": { "hinglish": "Shuru ke zero gayab hain. Excel aisa karta hai. File theek karwayein.", "hi": "शुरू के ज़ीरो ग़ायब हैं। Excel ऐसा करता है। फ़ाइल ठीक करवाएँ।", "en": "Zeros at the start are missing. Excel does that. Have the file corrected." },
       "LOOKS_LIKE": { "hinglish": "Naam purane vendor jaisa hai, par account unka nahi hai. Yeh dhokha ho sakta hai.", "hi": "नाम पुराने वेंडर जैसा है, पर खाता उनका नहीं है। यह धोखा हो सकता है।", "en": "The name is like that of a known vendor, and the account is not theirs. It may be fraud." },
       "SAME_NAMES": { "hinglish": "Is naam ke kai vendor hain.", "hi": "इस नाम के कई वेंडर हैं।", "en": "Several vendors have this name." }
-    }
+    },
+    "main": ["to_be_paid", "old_account", "account", "ifsc", "up_to_paise", "until_now", "hint", "firm_name"],
+    "forms": {"up_to_paise": "rupees"}
   },
-  "payments.vendor.accept_vendor": {
+  "payments.accept_vendor.*": {
     "hinglish": {
-      "ask": "{vendor_name} naya vendor hai. Account {account} par paisa bhejna theek hai?",
+      "ask": "{vendor_name} naya vendor hai. Inhe paisa bhejna theek hai?",
       "yes": "Haan, inhe paisa bhej sakte hain",
       "no": "Nahi, paisa mat bhejo",
       "note": "Haan tabhi kahein jab aap inhe jaante hain aur bill dekh chuke hain."
     },
     "hi": {
-      "ask": "{vendor_name} नया वेंडर है। खाता {account} में पैसा भेजना ठीक है?",
+      "ask": "{vendor_name} नया वेंडर है। इन्हें पैसा भेजना ठीक है?",
       "yes": "हाँ, इन्हें पैसा भेज सकते हैं",
       "no": "नहीं, पैसा मत भेजो",
       "note": "हाँ तभी कहें जब आप इन्हें जानते हैं और बिल देख चुके हैं।"
     },
     "en": {
-      "ask": "{vendor_name} is a new vendor. May money go to account {account}?",
+      "ask": "{vendor_name} is a new vendor. May they be paid?",
       "yes": "Yes, they may be paid",
       "no": "No, send no money",
       "note": "Say yes only if you know them and have seen the bill."
     },
     "labels": {
-      "account": { "hinglish": "Naya account number", "hi": "नया खाता नंबर", "en": "New account number" },
-      "ifsc": { "hinglish": "IFSC", "hi": "IFSC", "en": "IFSC" },
       "vendor_name": { "hinglish": "Vendor", "hi": "वेंडर", "en": "Vendor" },
-      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" },
+      "to_be_paid": { "hinglish": "Kitna paisa jaana hai", "hi": "कितना पैसा जाना है", "en": "To be paid" },
       "old_account": { "hinglish": "Ab tak ka account", "hi": "अब तक का खाता", "en": "Account until now" },
+      "account": { "hinglish": "Naya account", "hi": "नया खाता", "en": "New account" },
+      "ifsc": { "hinglish": "IFSC", "hi": "IFSC", "en": "IFSC" },
+      "until_now": { "hinglish": "Ab tak ki limit", "hi": "अब तक की सीमा", "en": "Limit until now" },
+      "up_to_paise": { "hinglish": "Itne tak ki manzoori", "hi": "इतने तक की मंज़ूरी", "en": "Approved up to" },
       "looks_like": { "hinglish": "Naam isse milta hai", "hi": "नाम इससे मिलता है", "en": "The name looks like" },
       "hint": { "hinglish": "Dhyan dein", "hi": "ध्यान दें", "en": "Please note" },
-      "to_be_paid": { "hinglish": "Kitna paisa jaana hai", "hi": "कितना पैसा जाना है", "en": "To be paid" },
+      "firm_name": { "hinglish": "Company", "hi": "कंपनी", "en": "Company" },
+      "plant": { "hinglish": "Plant", "hi": "प्लांट", "en": "Plant" },
       "name_there": { "hinglish": "Wahan likha naam", "hi": "वहाँ लिखा नाम", "en": "Name written there" },
-      "found_in": { "hinglish": "Kahan mila", "hi": "कहाँ मिला", "en": "Found in" }
+      "found_in": { "hinglish": "Kahan mila", "hi": "कहाँ मिला", "en": "Found in" },
+      "checked_by": { "hinglish": "Kisne check kiya", "hi": "किसने जाँचा", "en": "Checked by" },
+      "firm": { "hinglish": "Company ka code", "hi": "कंपनी का कोड", "en": "Company code" },
+      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" }
     },
     "values": {
       "IFSC_ONLY": { "hinglish": "Account number wahi hai, sirf IFSC alag hai. Bank merge ya branch badli ho sakti hai.", "hi": "खाता नंबर वही है, सिर्फ़ IFSC अलग है। बैंक मर्ज या शाखा बदली हो सकती है।", "en": "The number is the same, only the IFSC differs. Their bank may have merged or moved." },
       "ZEROS_LOST": { "hinglish": "Shuru ke zero gayab hain. Excel aisa karta hai. File theek karwayein.", "hi": "शुरू के ज़ीरो ग़ायब हैं। Excel ऐसा करता है। फ़ाइल ठीक करवाएँ।", "en": "Zeros at the start are missing. Excel does that. Have the file corrected." },
       "LOOKS_LIKE": { "hinglish": "Naam purane vendor jaisa hai, par account unka nahi hai. Yeh dhokha ho sakta hai.", "hi": "नाम पुराने वेंडर जैसा है, पर खाता उनका नहीं है। यह धोखा हो सकता है।", "en": "The name is like that of a known vendor, and the account is not theirs. It may be fraud." },
       "SAME_NAMES": { "hinglish": "Is naam ke kai vendor hain.", "hi": "इस नाम के कई वेंडर हैं।", "en": "Several vendors have this name." }
-    }
+    },
+    "main": ["to_be_paid", "old_account", "account", "ifsc", "up_to_paise", "until_now", "hint", "firm_name"],
+    "forms": {"up_to_paise": "rupees"}
+  },
+  "payments.raise_limit.*": {
+    "hinglish": {
+      "ask": "{vendor_name} ko pehle se zyada paisa jaana hai. {up_to_paise:rupees} tak ki manzoori hai?",
+      "yes": "Haan, manzoor hai",
+      "no": "Nahi, paisa mat bhejo",
+      "note": "Account wahi hai jo pehle se manzoor hai. Bill aur rakam dekh lein."
+    },
+    "hi": {
+      "ask": "{vendor_name} को पहले से ज़्यादा पैसा जाना है। {up_to_paise:rupees} तक की मंज़ूरी है?",
+      "yes": "हाँ, मंज़ूर है",
+      "no": "नहीं, पैसा मत भेजो",
+      "note": "खाता वही है जो पहले से मंज़ूर है। बिल और रक़म देख लें।"
+    },
+    "en": {
+      "ask": "{vendor_name} is to be paid more than before. Do you approve up to {up_to_paise:rupees}?",
+      "yes": "Yes, approved",
+      "no": "No, send no money",
+      "note": "The account is the one approved before. Look at the bill and the amount."
+    },
+    "labels": {
+      "vendor_name": { "hinglish": "Vendor", "hi": "वेंडर", "en": "Vendor" },
+      "to_be_paid": { "hinglish": "Kitna paisa jaana hai", "hi": "कितना पैसा जाना है", "en": "To be paid" },
+      "old_account": { "hinglish": "Ab tak ka account", "hi": "अब तक का खाता", "en": "Account until now" },
+      "account": { "hinglish": "Account", "hi": "खाता", "en": "Account" },
+      "ifsc": { "hinglish": "IFSC", "hi": "IFSC", "en": "IFSC" },
+      "until_now": { "hinglish": "Ab tak ki limit", "hi": "अब तक की सीमा", "en": "Limit until now" },
+      "up_to_paise": { "hinglish": "Itne tak ki manzoori", "hi": "इतने तक की मंज़ूरी", "en": "Approved up to" },
+      "looks_like": { "hinglish": "Naam isse milta hai", "hi": "नाम इससे मिलता है", "en": "The name looks like" },
+      "hint": { "hinglish": "Dhyan dein", "hi": "ध्यान दें", "en": "Please note" },
+      "firm_name": { "hinglish": "Company", "hi": "कंपनी", "en": "Company" },
+      "plant": { "hinglish": "Plant", "hi": "प्लांट", "en": "Plant" },
+      "name_there": { "hinglish": "Wahan likha naam", "hi": "वहाँ लिखा नाम", "en": "Name written there" },
+      "found_in": { "hinglish": "Kahan mila", "hi": "कहाँ मिला", "en": "Found in" },
+      "checked_by": { "hinglish": "Kisne check kiya", "hi": "किसने जाँचा", "en": "Checked by" },
+      "firm": { "hinglish": "Company ka code", "hi": "कंपनी का कोड", "en": "Company code" },
+      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" }
+    },
+    "values": {
+      "IFSC_ONLY": { "hinglish": "Account number wahi hai, sirf IFSC alag hai. Bank merge ya branch badli ho sakti hai.", "hi": "खाता नंबर वही है, सिर्फ़ IFSC अलग है। बैंक मर्ज या शाखा बदली हो सकती है।", "en": "The number is the same, only the IFSC differs. Their bank may have merged or moved." },
+      "ZEROS_LOST": { "hinglish": "Shuru ke zero gayab hain. Excel aisa karta hai. File theek karwayein.", "hi": "शुरू के ज़ीरो ग़ायब हैं। Excel ऐसा करता है। फ़ाइल ठीक करवाएँ।", "en": "Zeros at the start are missing. Excel does that. Have the file corrected." },
+      "LOOKS_LIKE": { "hinglish": "Naam purane vendor jaisa hai, par account unka nahi hai. Yeh dhokha ho sakta hai.", "hi": "नाम पुराने वेंडर जैसा है, पर खाता उनका नहीं है। यह धोखा हो सकता है।", "en": "The name is like that of a known vendor, and the account is not theirs. It may be fraud." },
+      "SAME_NAMES": { "hinglish": "Is naam ke kai vendor hain.", "hi": "इस नाम के कई वेंडर हैं।", "en": "Several vendors have this name." }
+    },
+    "main": ["to_be_paid", "old_account", "account", "ifsc", "up_to_paise", "until_now", "hint", "firm_name"],
+    "forms": {"up_to_paise": "rupees"}
   }
 }

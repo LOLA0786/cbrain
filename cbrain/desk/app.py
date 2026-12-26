@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from cbrain.desk.people import DeskError, Draft, People, Person
+from cbrain.desk.rules import Rules
 from cbrain.desk.wording import LANGUAGES, Wording
 from cbrain.execution.approval import (
     ApprovalError,
@@ -110,11 +111,12 @@ class Desk:
         people: People,
         approvals: SqliteApprovals,
         wording: Wording,
+        rules: Rules | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.origin, self.host = origin, urlsplit(origin).netloc
         self.people, self.approvals, self.wording = people, approvals, wording
-        self.clock = clock
+        self.rules, self.clock = rules or Rules(), clock
         self._authority = import_module("agent_dna.authority_v01")
         self._sessions: dict[str, _Session] = {}
         self._nonces: _Kept[bool] = _Kept(NONCE_SECONDS, clock)
@@ -129,7 +131,11 @@ class Desk:
 
     def enrol(self, body: Mapping[str, Any]) -> dict[str, Any]:
         document = self._signed_by_phone(body, ENROL_SPEC, "code")
-        return {"number": self.people.enrol(document["code"], body["public_key"])}
+        device = body.get("device", "")
+        if not isinstance(device, str):
+            raise _Refused(400, "device is text")
+        number = self.people.enrol(document["code"], body["public_key"], device)
+        return {"number": number}
 
     def nonce(self, _: Mapping[str, Any]) -> dict[str, Any]:
         return {"nonce": self._nonces.put(True)}
@@ -176,9 +182,14 @@ class Desk:
                 if "approval refused" in question.reason
                 else "",
                 "expires_at": question.expires_at,
+                "needed": self.rules.needed(question.intent.capability),
+                "signed_by": [self.people.name_of(who) for who in question.signed_by],
+                "yours": person.principal in question.signed_by,
             }
             for question in self.approvals.questions(QuestionState.WAITING)
+            if self.rules.may(person.principal, question.intent.capability)
         ]
+        open_now = {question["request_id"] for question in waiting}
         recent = []
         for request_id, seen in self.people.answered(
             person, self.clock() - RECENT_SECONDS
@@ -187,7 +198,7 @@ class Desk:
                 state = self.approvals.question(request_id).state.value
             except ApprovalError:
                 continue
-            if state != QuestionState.WAITING:
+            if request_id not in open_now:
                 recent.append(
                     {"request_id": request_id, "ask": seen["ask"], "state": state}
                 )
@@ -195,6 +206,9 @@ class Desk:
 
     def draft(self, person: Person, body: Mapping[str, Any]) -> dict[str, Any]:
         question = self._question(body)
+        capability = question.intent.capability
+        if not self.rules.may(person.principal, capability):
+            raise _Refused(403, "this is for somebody else to approve", "not_yours")
         if question.state is not QuestionState.WAITING:
             raise _Refused(409, f"this question is {question.state.value}", "answered")
         decision = _text(body, "decision")
@@ -208,6 +222,10 @@ class Desk:
             presentation=presentation,
             evidence=question.intent.evidence,
             decision=decision,
+            # With several to sign, the first signature waits for the last.
+            good_until=(
+                question.expires_at if self.rules.needed(capability) > 1 else None
+            ),
         )
         return {
             "draft": self._drafts.put((person, draft, presentation)),
@@ -222,7 +240,12 @@ class Desk:
         _, draft, presentation = found
         approval = self.people.signed(draft, _text(body, "signature"))
         request_id = draft.request["request_id"]
-        state = self.approvals.answer(request_id, approval)
+        capability = self.approvals.question(request_id).intent.capability
+        state = self.approvals.answer(
+            request_id,
+            approval,
+            enough=lambda people: self.rules.enough(capability, people),
+        )
         self.people.keep(request_id, person, presentation, approval)
         return {"state": state.value}
 

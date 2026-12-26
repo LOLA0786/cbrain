@@ -14,6 +14,7 @@ from cbrain.deploy.config import ConfigurationError
 from cbrain.payments.accounts import Account, Claim, PaymentDataError, same_name
 from cbrain.payments.book import Book, create_app, read_list, write_list
 from cbrain.payments.check import Finding, Hint, Vendor, check, vendor_id_for
+from cbrain.payments.company import Company
 from cbrain.payments.layouts import Layouts, describe
 from cbrain.payments.tally import Tally, fields, ledgers
 
@@ -378,36 +379,123 @@ def test_tally_is_asked_in_the_office_only(address):
         Tally(address, "Sharma Steel")
 
 
+# ------------------------------------------------------------------- the company
+
+COMPANY = json.loads((ROOT / "deploy/company.example.json").read_text("utf-8"))
+
+
+def test_one_file_makes_the_rules_of_privatevault(tmp_path):
+    company = Company.read(COMPANY)
+    files = company.files()
+    names = [entry["capability"] for entry in files["grants.json"]]
+    assert len(names) == len(set(names)) == 3 * (3 + 2)
+    for name in ("operations.json", "policy.json"):
+        (listed,) = [v for v in files[name].values() if isinstance(v, list)]
+        assert [entry["capability"] for entry in listed] == names
+    assert list(files["routes.json"]) == names
+    schema = files["operations.json"]["operations"][0]["parameters_schema"]
+    assert schema["properties"]["firm"] == {"const": "steel"}
+    assert schema["properties"]["up_to_paise"]["maximum"] == 5_00_000_00
+    assert schema["additionalProperties"] is False
+    (large,) = [
+        rule
+        for rule in files["approval-policy.json"]["rules"]
+        if rule["capability"] == "payments.accept_account.steel.step3"
+    ]
+    assert large["min_approvals"] == 2
+    assert large["roles"] == ["steel/cfo", "steel/promoter"]
+    assert large["require"] == {"steel/promoter": 1}
+
+
+def test_a_step_can_want_two_of_a_kind():
+    raw = json.loads(json.dumps(COMPANY))
+    raw["steps"][2]["require"] = {"promoter": 2}
+    with pytest.raises(ConfigurationError, match="with 2 promoter"):
+        Company.read(raw)
+    raw["people"]["son@company.example"] = {"name": "S", "roles": {"*": ["promoter"]}}
+    rules = Company.read(raw).files()["approval-policy.json"]["rules"]
+    assert rules[2]["require"] == {"steel/promoter": 2}
+
+
+@pytest.mark.parametrize(
+    ("change", "complaint"),
+    [
+        (lambda c: c["people"].pop("owner@company.example"), "only 1 of your people"),
+        (lambda c: c["people"].pop("cfo@company.example"), "only 1 of your people"),
+        (lambda c: c["steps"].reverse(), "each step goes higher"),
+        (lambda c: c["steps"][0].update(up_to_rupees=0.5), "whole number"),
+        (lambda c: c["steps"][0].update(approvals=0), "1 or more"),
+        (lambda c: c["steps"][0].update(roles=["nobody"]), "no listed approver"),
+        (lambda c: c["steps"][0].update(roles=[]), "roles"),
+        (lambda c: c["steps"][2].update(require={"owner": 1}), "do not fit"),
+        (lambda c: c["steps"][0].update(note="x"), "unknown note"),
+        (lambda c: c.update(steps=[]), "at least one step"),
+        (lambda c: c["firms"].update({"Bad Key": {"name": "x"}}), "not a good key"),
+        (lambda c: c["people"].update(ravi={"name": "x", "roles": {}}), "good key"),
+        (
+            lambda c: c["people"]["cfo@company.example"]["roles"].update(mill=["cfo"]),
+            "no firm 'mill'",
+        ),
+        (lambda c: c.update(vendor_book_peer_identity="x"), "peer_identity"),
+    ],
+)
+def test_a_company_that_does_not_fit_together(change, complaint):
+    raw = json.loads(json.dumps(COMPANY))
+    change(raw)
+    with pytest.raises(ConfigurationError, match=complaint):
+        Company.read(raw)
+
+
 # ---------------------------------------------------------------- the vendor book
 
 
 @pytest.fixture()
 def book(tmp_path):
     book = Book(tmp_path / "book.db")
-    assert book.learn([claim("Gupta Traders", GUPTA), claim("Old Gupta", GUPTA)]) == 1
+    claims = [claim("Gupta Traders", GUPTA), claim("Old Gupta", GUPTA)]
+    assert book.learn("steel", claims) == 1
     return book
 
 
 def test_the_book_learns_once(book):
-    with pytest.raises(PaymentDataError, match="has vendors already"):
-        book.learn([claim("Thief", OTHER)])
-    (vendor,) = book.vendors()
+    with pytest.raises(PaymentDataError, match="vendors of steel already"):
+        book.learn("steel", [claim("Thief", OTHER)])
+    (vendor,) = book.vendors("steel")
     assert vendor == Vendor(vendor_id_for("Gupta Traders"), "Gupta Traders", (GUPTA,))
 
 
 def test_an_empty_list_teaches_nothing(tmp_path):
     with pytest.raises(PaymentDataError, match="no account to learn"):
-        Book(tmp_path / "empty.db").learn([])
+        Book(tmp_path / "empty.db").learn("steel", [])
 
 
-def test_an_account_stays_with_its_vendor(book):
+def test_an_account_stays_with_its_vendor_and_its_firm(book):
     vendor_id = vendor_id_for("Gupta Traders")
-    assert book.accept(vendor_id, "Gupta Traders", OTHER) is True
-    assert book.accept(vendor_id, "Gupta Traders", OTHER) is False
+    assert book.accept("steel", vendor_id, "Gupta Traders", OTHER, 500) is True
+    assert book.accept("steel", vendor_id, "Gupta Traders", OTHER, 400) is False
     with pytest.raises(PaymentDataError, match="another vendor"):
-        book.accept("V-9", "Thief", OTHER)
-    (vendor,) = book.vendors()
-    assert vendor.accounts == (GUPTA, OTHER)
+        book.accept("steel", "V-9", "Thief", OTHER, 500)
+    (vendor,) = book.vendors("steel")
+    assert vendor.accounts == (GUPTA, OTHER) and vendor.limits == {OTHER: 500}
+    assert book.accept("steel", vendor_id, "Gupta Traders", OTHER, 900) is True
+    # What was learned at the start holds for any amount, and stays so.
+    assert book.accept("steel", vendor_id, "Gupta Traders", GUPTA, 900) is False
+    assert book.vendors("steel")[0].limits == {OTHER: 900}
+    assert book.vendors("exports") == []
+
+
+def test_a_known_account_has_its_limit():
+    vendor = Vendor("V-1", "Gupta Traders", (GUPTA, OTHER), {OTHER: 500})
+    found = [
+        check([claim("Gupta Traders", account, paise)], [vendor])[0].finding
+        for account, paise in (
+            (OTHER, 500),
+            (OTHER, 501),
+            (OTHER, None),
+            (GUPTA, 10**9),
+        )
+    ]
+    assert found == ["KNOWN", "ABOVE", "KNOWN", "KNOWN"]
 
 
 def test_the_two_tokens_open_two_doors(book):
@@ -416,6 +504,8 @@ def test_the_two_tokens_open_two_doors(book):
     app = create_app(book, read_token=read_token, write_token=write_token)
     http = testclient.TestClient(app)
     body = {
+        "firm": "steel",
+        "up_to_paise": 500,
         "vendor_id": "V-9",
         "vendor_name": "Verma Steel",
         "ifsc": OTHER.ifsc,
@@ -427,10 +517,10 @@ def test_the_two_tokens_open_two_doors(book):
         return http.request(method, path, headers=headers, **more)
 
     for token in ("", write_token, read_token + "x"):
-        assert call("GET", "/v1/vendors", token).status_code == 401
+        assert call("GET", "/v1/vendors?firm=steel", token).status_code == 401
     for token in ("", read_token):
         assert call("POST", "/v1/accounts", token, json=body).status_code == 401
-    assert len(call("GET", "/v1/vendors", read_token).json()["vendors"]) == 1
+    assert len(call("GET", "/v1/vendors?firm=steel", read_token).json()["vendors"]) == 1
 
     for wrong in (
         {},
@@ -439,6 +529,10 @@ def test_the_two_tokens_open_two_doors(book):
         body | {"account": 405060708},
         body | {"account": "4.05E+08"},
         body | {"ifsc": "x"},
+        body | {"firm": ""},
+        body | {"up_to_paise": "500"},
+        body | {"up_to_paise": 0},
+        body | {"up_to_paise": True},
         body | {"vendor_name": "\u202e"},
     ):
         answer = call("POST", "/v1/accounts", write_token, json=wrong)
@@ -448,7 +542,7 @@ def test_the_two_tokens_open_two_doors(book):
     assert call("POST", "/v1/accounts", write_token, json=body).json() == {
         "added": True
     }
-    assert len(book.vendors()) == 2
+    assert len(book.vendors("steel")) == 2
     for pair in ((read_token, read_token), ("short", write_token)):
         with pytest.raises(ValueError):
             create_app(book, read_token=pair[0], write_token=pair[1])

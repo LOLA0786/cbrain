@@ -69,7 +69,7 @@ def phone(world, held):
     with sqlite3.connect(world.folder / "approvals.db") as db:
         db.execute("DELETE FROM approval_questions")
     with sqlite3.connect(world.desk_folder / "desk.db") as db:
-        db.execute("DELETE FROM answers")
+        db.execute("DELETE FROM signatures")
     phone = world.phone
     phone.page.unroute_all()
     phone.page.bring_to_front()
@@ -105,7 +105,7 @@ def test_a_fingerprint_stops_the_payments_once(world, phone, held):
 
     # What the owner saw is kept, and its digest is in what they signed.
     with sqlite3.connect(world.desk_folder / "desk.db") as db:
-        ((seen, signed),) = db.execute("SELECT presentation, approval FROM answers")
+        ((seen, signed),) = db.execute("SELECT presentation, approval FROM signatures")
     assert json.loads(signed)["artifact"]["presentation_digest"] == sha256_digest(
         json.loads(seen)
     )

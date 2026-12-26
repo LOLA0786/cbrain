@@ -1,13 +1,16 @@
 """`cbrain-payments`: is the money going to an account that the owner knows?
 
-    cbrain-payments check  CONFIG FILE        a payment file, before it is uploaded
-    cbrain-payments tally  CONFIG             the vendors' accounts in Tally
-    cbrain-payments run    CONFIG             do what the owner has signed
-    cbrain-payments layout TEMPLATE           a start for the layout of a new bank
+    cbrain-payments check   CONFIG FILE       a payment file, before it is uploaded
+    cbrain-payments tally   CONFIG            the vendors' accounts in Tally
+    cbrain-payments run     CONFIG            do what was signed
+    cbrain-payments report  CONFIG --days 7   what it saw, and how often for nothing
+    cbrain-payments company COMPANY OUT       PrivateVault's files, from one about you
+    cbrain-payments layout  TEMPLATE          a start for the layout of a new bank
     cbrain-payments tally-fields CONFIG       which fields Tally sends, without values
 
 `check` and `tally` end with 0 if every account is known, 1 if something stops, and 2 if
-it could not be checked. Only a file that passes is put into the ready folder.
+it could not be checked. Only a file that passes is put into the ready folder. With the
+mode "observe" nothing stops: it says what it would have stopped, and counts.
 """
 
 from __future__ import annotations
@@ -30,10 +33,13 @@ from cbrain.deploy.config import ConfigurationError
 from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees, visible
 from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
+from cbrain.payments import company as company_file
 from cbrain.payments.accounts import Claim, PaymentDataError
 from cbrain.payments.ask import NotAsked, ask
 from cbrain.payments.book import BookReader, write_list
 from cbrain.payments.check import Finding, Hint, Result, check
+from cbrain.payments.company import Company, Firm
+from cbrain.payments.findings import CLEAN, STOP, UNREADABLE, Findings
 from cbrain.payments.layouts import MAX_BYTES, Layouts, describe
 from cbrain.payments.tally import Tally, fields, ledgers
 
@@ -45,29 +51,52 @@ _HINTS = {
     Hint.SAME_NAMES: "several vendors have this name",
 }
 _ASKED = {
-    QuestionState.WAITING: "the owner is asked",
-    QuestionState.APPROVED: "the owner said yes, it is being done",
-    QuestionState.RUNNING: "the owner said yes, it is being done",
-    QuestionState.REFUSED: "the owner said NO. To ask once more: --ask-again",
+    QuestionState.WAITING: "the approver is asked",
+    QuestionState.APPROVED: "the approver said yes, it is being done",
+    QuestionState.RUNNING: "the approver said yes, it is being done",
+    QuestionState.REFUSED: "the approver said NO. To ask once more: --ask-again",
 }
 
 
 @dataclass(frozen=True, slots=True)
 class Config:
     gateway: Gateway
+    firm: Firm
+    plant: str
+    observe: bool
+    findings: Findings
     book: BookReader
     layouts: Layouts
     ready: Path
     tally: Tally | None
 
 
+@dataclass(slots=True)
+class _Seen:
+    """What the first look found, and how it ended."""
+
+    results: list[tuple[Result, str | None]]
+    stopped: bool
+
+
 def load(raw: object) -> Config:
     config = strict.object_of(
         raw,
         "config",
-        needed=("gateway", "book", "layouts", "ready"),
-        optional=("tally",),
+        needed=("gateway", "company", "firm", "mode", "findings")
+        + ("book", "layouts", "ready"),
+        optional=("tally", "plant"),
     )
+    company = Company.read(strict.json_file(strict.path(config, "company")))
+    key = strict.text(config, "firm")
+    if key not in company.firms:
+        raise ConfigurationError(f"the company has no firm {key!r}")
+    firm = company.firms[key]
+    plant = strict.text(config, "plant") if "plant" in config else ""
+    if plant and plant not in firm.plants:
+        raise ConfigurationError(f"{firm.name} has no plant {plant!r}")
+    if config["mode"] not in ("observe", "stop"):
+        raise ConfigurationError('mode must be "observe" or "stop"')
     book = strict.object_of(
         config["book"],
         "book",
@@ -82,8 +111,13 @@ def load(raw: object) -> Config:
         raise ConfigurationError(f"{ready} is not a folder")
     return Config(
         gateway=gateway_file.load(strict.json_file(strict.path(config, "gateway"))),
+        firm=firm,
+        plant=plant,
+        observe=config["mode"] == "observe",
+        findings=Findings(strict.path(config, "findings")),
         book=BookReader(
             strict.text(book, "address"),
+            firm=key,
             token=token,
             ca_file=strict.path(book, "ca") if "ca" in book else None,
         ),
@@ -98,18 +132,29 @@ def _tally(raw: object) -> Tally:
     return Tally(strict.text(value, "address"), strict.text(value, "company"))
 
 
+# --------------------------------------------------------------------- the check
+
+
 def check_file(config: Config, args: argparse.Namespace) -> int:
     path = Path(args.file)
     with path.open("rb") as file:
         content = file.read(MAX_BYTES + 1)
-    layout, claims = config.layouts.read(content, args.layout)
+    digest = hashlib.sha256(content).hexdigest()
+    try:
+        layout, claims = config.layouts.read(content, args.layout)
+    except PaymentDataError:
+        _keep(config, path.name, digest, UNREADABLE)
+        raise
     total = sum(claim.paise or 0 for claim in claims)
     print(f"{path.name}: {len(claims)} payments, {rupees(total, '')}, layout {layout}")
-    if _compare(config, args, path.name, claims):
-        print("\nSTOP. Do not upload this file.")
-        return 1
+    seen = _compare(config, args, path.name, claims)
+    _keep(config, path.name, digest, STOP if seen.stopped else CLEAN, seen)
+    if seen.stopped:
+        return _stop(config, "Do not upload this file.")
+    if config.observe:
+        print("\nOBSERVING. Every account is known.")
+        return 0
     # The bytes that were checked, whatever became of the file meanwhile.
-    digest = hashlib.sha256(content).hexdigest()
     ready = config.ready / f"{path.stem}-{digest[:12]}{path.suffix}"
     if not ready.exists():
         handle = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o440)
@@ -124,41 +169,64 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
 def check_tally(config: Config, args: argparse.Namespace) -> int:
     if config.tally is None:
         raise ConfigurationError("tally is not in the configuration")
-    found = ledgers(config.tally.export())
+    answer = config.tally.export()
+    found = ledgers(answer)
     print(f"Tally: {found.vendors} vendors, {len(found.claims)} bank accounts")
     for problem in found.problems:
         print(f"  cannot be read: {problem}")
     if args.save:
         with open(args.save, "x", encoding="utf-8") as file:
             file.write(write_list(found.claims))
-        print(
-            f"Saved to {args.save}. Look through it before the vendor book learns it."
-        )
+        print(f"Saved to {args.save}. Look through it, then let the book learn it.")
         return 0
-    stopped = _compare(config, args, "Tally", list(found.claims))
-    if stopped or found.problems:
-        print("\nSTOP. Tally has accounts that the owner does not know.")
-        return 1
+    seen = _compare(config, args, "Tally", list(found.claims))
+    stopped = seen.stopped or bool(found.problems)
+    digest = hashlib.sha256(answer).hexdigest()
+    _keep(config, "Tally", digest, STOP if stopped else CLEAN, seen)
+    if stopped:
+        return _stop(config, "Tally has accounts that nobody has approved.")
     print("\nEvery account in Tally is known.")
     return 0
 
 
+def _stop(config: Config, what: str) -> int:
+    if config.observe:
+        print("\nOBSERVING. This would have been stopped. Nothing was.")
+        return 0
+    print(f"\nSTOP. {what}")
+    return 1
+
+
+def _keep(
+    config: Config, source: str, digest: str, outcome: str, seen: _Seen | None = None
+) -> None:
+    config.findings.keep(
+        firm=config.firm.key,
+        plant=config.plant,
+        source=source,
+        digest=digest,
+        outcome=outcome,
+        results=seen.results if seen else (),
+    )
+
+
 def _compare(
     config: Config, args: argparse.Namespace, source: str, claims: list[Claim]
-) -> bool:
-    """Compare, and ask the owner. With --wait, until everything has its answer."""
+) -> _Seen:
+    """Compare, and ask. With --wait, until everything has its answer."""
     until = time.monotonic() + args.wait * 60
-    told = ""
+    told, first = "", None
     while True:
         results = check(claims, config.book.vendors())
-        report, open_questions = _report(config, results, source, args)
+        report, numbers, open_questions = _report(config, results, source, args)
         if report != told:
             print(report, flush=True)
             told = report
+        first = first or list(zip(results, numbers, strict=True))
         if not any(result.stops for result in results):
-            return False
+            return _Seen(first, stopped=False)
         if not open_questions or time.monotonic() >= until:
-            return True
+            return _Seen(first, stopped=True)
         args.ask_again = False
         time.sleep(1)
         run_approved(config.gateway.runtime, config.gateway.approvals)
@@ -166,45 +234,79 @@ def _compare(
 
 def _report(
     config: Config, results: list[Result], source: str, args: argparse.Namespace
-) -> tuple[str, bool]:
-    lines, waiting = [], False
+) -> tuple[str, list[str | None], bool]:
+    lines: list[str] = []
+    numbers: list[str | None] = []
+    waiting = False
     for result in results:
-        claim = result.claim
-        if result.finding is Finding.KNOWN and result.hint is None:
-            continue
-        amount = f", {rupees(claim.paise, '')}" if claim.paise is not None else ""
-        where = f"{claim.where}: " if claim.where else ""
-        lines.append(f"  {where}{visible(claim.name)}{amount}")
-        vendor = visible(result.vendor.name) if result.vendor else ""
-        if result.finding is Finding.TWICE:
-            lines.append(f"      TWICE: the same payment is on {result.where}")
-            continue
-        if result.finding is not Finding.KNOWN:
-            old = ", ".join(map(str, result.vendor.accounts)) if result.vendor else ""
-            if result.finding is Finding.CHANGED:
-                lines.append(f"      ACCOUNT CHANGED  known: {old}")
-                lines.append(f"                       now:   {claim.account}")
-            else:
-                lines.append(f"      NEW, never paid before: {claim.account}")
-        if result.hint is not None:
-            lines.append(f"      {_HINTS[result.hint].format(vendor=vendor)}")
+        number = None
+        if result.stops or result.hint is not None:
+            lines += _facts(result)
         if result.hint is Hint.ZEROS_LOST:
-            lines.append("      Correct the file. The owner is not asked for this")
-        elif result.finding is not Finding.KNOWN:
+            lines.append("      Correct the file. Nobody is asked for this")
+        elif result.stops and result.finding is not Finding.TWICE:
             try:
-                state = ask(config.gateway, result, source, again=args.ask_again)
+                number, state = ask(
+                    config.gateway,
+                    config.firm,
+                    result,
+                    source,
+                    plant=config.plant,
+                    again=args.ask_again,
+                )
+                waiting |= state is not QuestionState.REFUSED
+                lines.append(f"      {_ASKED[state]}")
             except NotAsked as exc:
-                lines.append(f"      THE OWNER COULD NOT BE ASKED: {exc}")
-                continue
-            waiting |= state is not QuestionState.REFUSED
-            lines.append(f"      {_ASKED[state]}")
-    return "\n".join(lines), waiting
+                lines.append(f"      NOBODY COULD BE ASKED: {exc}")
+        numbers.append(number)
+    return "\n".join(lines), numbers, waiting
+
+
+def _facts(result: Result) -> list[str]:
+    claim, vendor = result.claim, result.vendor
+    amount = f", {rupees(claim.paise, '')}" if claim.paise is not None else ""
+    where = f"{claim.where}: " if claim.where else ""
+    lines = [f"  {where}{visible(claim.name)}{amount}"]
+    if result.finding is Finding.TWICE:
+        lines.append(f"      TWICE: the same payment is on {result.where}")
+    elif result.finding is Finding.CHANGED and vendor:
+        known = ", ".join(map(str, vendor.accounts))
+        lines.append(f"      ACCOUNT CHANGED  known: {known}")
+        lines.append(f"                       now:   {claim.account}")
+    elif result.finding is Finding.ABOVE and vendor:
+        limit = rupees(vendor.limits[claim.account], "")
+        lines.append(
+            f"      ABOVE THE LIMIT: {claim.account} is approved up to {limit}"
+        )
+    elif result.finding is Finding.NEW:
+        lines.append(f"      NEW, never paid before: {claim.account}")
+    if result.hint is not None:
+        name = visible(vendor.name) if vendor else ""
+        lines.append(f"      {_HINTS[result.hint].format(vendor=name)}")
+    return lines
+
+
+# ---------------------------------------------------------------------- the rest
 
 
 def run(config: Config, stop: threading.Event) -> int:
     while not stop.wait(1.0):
         for result in run_approved(config.gateway.runtime, config.gateway.approvals):
             print(f"{result.request_id}: {result.status.value}", flush=True)
+    return 0
+
+
+def tell(config: Config, args: argparse.Namespace) -> int:
+    seen = config.findings.report(config.firm.key, args.days, config.gateway.approvals)
+    print(f"{config.firm.name}, the last {args.days} days")
+    print(f"  files, and Tally         {seen.files}")
+    print(f"  not readable             {seen.unreadable}")
+    print(f"  payments                 {seen.payments}, {rupees(seen.paise, '')}")
+    print(f"  accounts asked about     {seen.alarms}")
+    print(f"    they said: right       {seen.right}   <- disturbed for nothing")
+    print(f"    they said: NO          {seen.wrong}")
+    print(f"    no answer yet          {seen.open}")
+    print(f"  same payment twice       {seen.twice}")
     return 0
 
 
@@ -226,6 +328,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--wait", type=int, default=0, metavar="MINUTES")
         command.add_argument("--ask-again", action="store_true")
     commands.add_parser("run").add_argument("config")
+    report = commands.add_parser("report")
+    report.add_argument("config")
+    report.add_argument("--days", type=int, default=7)
+    company = commands.add_parser("company")
+    company.add_argument("company")
+    company.add_argument("out")
     commands.add_parser("layout").add_argument("template")
     commands.add_parser("tally-fields").add_argument("config")
     args = parser.parse_args(argv)
@@ -240,24 +348,31 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "layout":
         print(json.dumps(describe(Path(args.template)), indent=2, ensure_ascii=False))
         return 0
+    if args.command == "company":
+        company = Company.read(strict.json_file(args.company))
+        for path in company_file.write(company, Path(args.out)):
+            print(path)
+        return 0
+    raw = strict.json_file(args.config)
     if args.command == "tally-fields":
         # Before there is a book or a gateway: this comes first.
-        raw = strict.json_file(args.config)
         if not isinstance(raw, dict) or "tally" not in raw:
             raise ConfigurationError("tally is not in the configuration")
         for name, count in sorted(fields(_tally(raw["tally"]).export()).items()):
             print(f"{count:6}  {name}")
         return 0
-    config = load(strict.json_file(args.config))
+    config = load(raw)
     if args.command == "run":
         stop = threading.Event()
         for number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(number, lambda *_: stop.set())
         return run(config, stop)
-    work: Callable[[Config, argparse.Namespace], int] = (
-        check_file if args.command == "check" else check_tally
-    )
-    return work(config, args)
+    work: dict[str, Callable[[Config, argparse.Namespace], int]] = {
+        "check": check_file,
+        "tally": check_tally,
+        "report": tell,
+    }
+    return work[args.command](config, args)
 
 
 if __name__ == "__main__":

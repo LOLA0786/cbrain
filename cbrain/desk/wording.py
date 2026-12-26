@@ -39,7 +39,10 @@ class Wording:
         self._actions: dict[str, dict[str, Any]] = {}
         for capability, value in raw.items():
             entry = strict.object_of(
-                value, capability, needed=(), optional=(*LANGUAGES, "labels", "values")
+                value,
+                capability,
+                needed=(),
+                optional=(*LANGUAGES, "labels", "values", "main", "forms"),
             )
             spoken = [name for name in LANGUAGES if name in entry]
             if not spoken:
@@ -61,14 +64,30 @@ class Wording:
                     strict.object_of(texts, label, needed=(), optional=LANGUAGES)
                     for name in texts:
                         strict.text(texts, name)
+            for form in entry.get("forms", {}).values():
+                if form not in _FORMS:
+                    raise ConfigurationError(f"{capability}: no format {form!r}")
+            if "main" in entry:
+                strict.texts(entry, "main")
             self._actions[capability] = entry
+
+    def _entry(self, capability: str) -> dict[str, Any]:
+        """The words for this action, or for the longest "beginning.*" of its name."""
+        if capability in self._actions:
+            return self._actions[capability]
+        fitting = [
+            name
+            for name in self._actions
+            if name.endswith(".*") and capability.startswith(name[:-1])
+        ]
+        return self._actions[max(fitting, key=len)] if fitting else {}
 
     def presentation(self, question: Question, language: str) -> dict[str, Any]:
         """Exactly what the phone shows. Its digest is part of what gets signed."""
         if language not in LANGUAGES:
             raise ValueError("this language is not here")
         capability = question.intent.capability
-        entry = self._actions.get(capability, {})
+        entry = self._entry(capability)
         values = question.execution_action["parameters"]
         ask, yes, no = _UNKNOWN[language]
         note = ""
@@ -87,9 +106,15 @@ class Wording:
         def order(name: str) -> int:
             return list(labels).index(name) if name in labels else len(labels)
 
+        forms = entry.get("forms", {})
+
+        def said(name: str, value: Any) -> str:
+            form = _FORMS.get(forms.get(name))
+            return form(value, language) if form else plain(value)
+
         def rows(source: Mapping[str, Any]) -> list[list[str]]:
             return [
-                [visible(name), label(name), plain(source[name])]
+                [visible(name), label(name), said(name, source[name])]
                 for name in sorted(source, key=lambda name: (order(name), name))
             ]
 
@@ -101,6 +126,9 @@ class Wording:
             "no": no,
             "note": note,
             "agent": visible(question.intent.agent_id),
+            "main": entry.get("main", []),
+            # The phone puts the signed values into these forms by itself.
+            "forms": forms,
             "signed": rows(values),
             # What gets signed is shown as it is. Of the rest, codes are put in words.
             "said": [

@@ -1,6 +1,6 @@
-"""The payment check with everything behind it: the vendor book, the sidecar and
-PrivateVault are processes of their own. Tally is a stand-in, and so is the bank's file.
-Never imported by cbrain/.
+"""The payment check of a group of two firms, with everything behind it: the vendor
+book, the sidecar and PrivateVault are processes of their own. Tally is a stand-in, and
+so is the bank's file. Never imported by cbrain/.
 """
 
 from __future__ import annotations
@@ -9,19 +9,29 @@ import json
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
+import pytest
 from cryptography.hazmat.primitives import serialization
-from pinned_privatevault_server import write_settings
-from sidecar_world import AGENT, ARGUMENTS, ORG, World, free_port, process, signer
+from sidecar_world import AGENT, ARGUMENTS, ORG, World, free_port, process
 
+from cbrain.deploy import gateway as gateway_file
+from cbrain.desk.app import Desk
+from cbrain.desk.people import People
+from cbrain.desk.rules import Rules
+from cbrain.desk.wording import Wording
+from cbrain.execution.approval import run_approved
 from cbrain.execution.tls import peer_identity_from_der_certificate
 from cbrain.payments.accounts import Account, Claim
 from cbrain.payments.book import Book
 from cbrain.payments.cli import main
+
+authority = pytest.importorskip("agent_dna.authority_v01")
+SigningKey = pytest.importorskip("nacl.signing").SigningKey
 
 ROOT = Path(__file__).resolve().parents[1]
 READ, WRITE = "read-" + "r" * 32, "write-" + "w" * 32
@@ -77,6 +87,25 @@ class TallyStandIn(HTTPServer):
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
+OWNER, CFO, ACCOUNTS = (f"{who}@{ORG}" for who in ("mr-sharma", "cfo", "accounts"))
+NAMES = {OWNER: "Mr Sharma", CFO: "Ravi Iyer", ACCOUNTS: "Meena Shah"}
+
+
+def company(pin: str) -> dict[str, Any]:
+    """The example, with the people of this world."""
+    raw: dict[str, Any] = example("company.example.json")
+    people = {
+        person.replace("company.example", ORG).replace("owner@", "mr-sharma@"): entry
+        for person, entry in raw["people"].items()
+    }
+    return raw | {
+        "organisation_id": ORG,
+        "agent_id": AGENT,
+        "people": people,
+        "vendor_book_peer_identity": pin,
+    }
+
+
 class PaymentsWorld(World):
     """`World`, with the vendor book in the place of the accounts."""
 
@@ -86,6 +115,16 @@ class PaymentsWorld(World):
         approvers: Path | None = None,
         parameters: Mapping[str, Any] = ARGUMENTS,
     ) -> None:
+        self.keys: dict[str, Any] = {}
+        if approvers is None:
+            desk = People.begin(folder / "desk", ORG)
+            for person, name in NAMES.items():
+                key = SigningKey.generate()
+                public = authority.encode_public_key(key)
+                number = desk.enrol(desk.invite(person, name), public, "Test phone")
+                desk.confirm(person, number, folder / "desk/root.key")
+                self.keys[person] = key
+            approvers = desk.bundle_path
         super().__init__(folder, approvers, parameters)
         self.accounts.shutdown()
         self.accounts.server_close()
@@ -93,30 +132,28 @@ class PaymentsWorld(World):
         self.ports["book"] = free_port()
         self.ready = folder / "ready"
         self.ready.mkdir()
-        routes = example("gateway.example.json")["routes"]
-        self.settings = write_settings(
-            folder,
-            organisation_id=ORG,
-            grants={AGENT: tuple(routes)},
-            review_capabilities=tuple(routes),
-            approvers=approvers or self.owner / "approvers/bundle.json",
-            secure_profile=True,
-            presenters={AGENT: self.presenter(AGENT)},
-            operations=[
-                {
-                    "operation_id": f"vendor-book-{index}",
-                    "capability": capability,
-                    "transport": "https",
-                    "destination": route["destination"],
-                    "operation": route["operation"],
-                    "parameters_schema": {"type": "object"},
-                }
-                for index, (capability, route) in enumerate(routes.items())
-            ],
+        book = self.certificates.certificate("accounts.pem")
+        self.write(
+            "company.json",
+            company(
+                peer_identity_from_der_certificate(
+                    book.public_bytes(serialization.Encoding.DER)
+                )
+            ),
         )
-        for name in ("witness", "closure"):
-            key = getattr(self.settings.keyring, name)
-            (folder / f"{name}.key").write_bytes(bytes(key))
+        # What an operator does: PrivateVault reads what the company file says.
+        rules = folder / "privatevault"
+        assert main(["company", str(folder / "company.json"), str(rules)]) == 0
+        environment = dict(self.settings.environment) | {
+            "PV_APPROVAL_POLICY_FILE": str(rules / "approval-policy.json"),
+            "PV_OPERATIONS_FILE": str(rules / "operations.json"),
+            "PV_GRANTS_FILE": str(rules / "grants.json"),
+            "PV_POLICY_FILE": str(rules / "policy.json"),
+            "PV_BASELINE_CAPABILITIES": ",".join(
+                json.loads((rules / "routes.json").read_text("utf-8"))
+            ),
+        }
+        self.settings = replace(self.settings, environment=environment)
         self.config["targets"] = [
             {
                 "destination": "vendor-book",
@@ -131,12 +168,15 @@ class PaymentsWorld(World):
         ]
         self.write("wording.json", example("wording.example.json"))
         self.write("layouts.json", example("bank-layouts.example.json"))
-        self.write("gateway.json", self.gateway_config(routes))
+        self.write("gateway.json", self.gateway_config())
         self.write(
             "payments.json",
             example("payments.example.json")
             | {
                 "gateway": str(folder / "gateway.json"),
+                "company": str(folder / "company.json"),
+                "findings": str(folder / "findings.db"),
+                "mode": "stop",
                 "book": {
                     "address": f"https://localhost:{self.ports['book']}",
                     "token_environment_variable": "VENDOR_BOOK_READ_TOKEN",
@@ -162,8 +202,16 @@ class PaymentsWorld(World):
                 "database": str(folder / "book.db"),
             },
         )
-        Book(folder / "book.db").learn(
-            Claim("", name, account) for name, account in KNOWN.items()
+        for firm in ("steel", "exports"):
+            Book(folder / "book.db").learn(
+                firm, [Claim("", name, account) for name, account in KNOWN.items()]
+            )
+        self.desk_here = Desk(
+            origin="https://desk.example",
+            people=People(approvers.parent),
+            approvals=self.approvals,
+            wording=Wording(example("wording.example.json")),
+            rules=Rules(str(rules / "approval-policy.json")),
         )
 
     @property
@@ -173,13 +221,30 @@ class PaymentsWorld(World):
     def write(self, name: str, value: Any) -> None:
         (self.folder / name).write_text(json.dumps(value), encoding="utf-8")
 
-    def gateway_config(self, routes: Mapping[str, Any]) -> dict[str, Any]:
+    def answer(self, who: str, request_id: str, decision: str = "APPROVE") -> str:
+        """Everything that the desk and a phone do, but the network and the finger."""
+        person = self.desk_here.people.person(
+            authority.encode_public_key(self.keys[who])
+        )
+        assert person is not None
+        body = {"request_id": request_id, "decision": decision, "language": "en"}
+        paper = self.desk_here.draft(person, body)
+        signed = authority.sign_document(
+            paper["artifact"], self.keys[who], signature_field="signature"
+        )
+        body = {"draft": paper["draft"], "signature": signed["signature"]}
+        state: str = self.desk_here.answer(person, body)["state"]
+        return state
+
+    def carry_out(self) -> list[Any]:
+        gateway = gateway_file.load(
+            json.loads((self.folder / "gateway.json").read_text("utf-8"))
+        )
+        return run_approved(gateway.runtime, gateway.approvals)
+
+    def gateway_config(self) -> dict[str, Any]:
         config: dict[str, Any] = example("gateway.example.json")
         ca = self.certificates.path("ca.pem")
-        book = self.certificates.certificate("accounts.pem")
-        pin = peer_identity_from_der_certificate(
-            book.public_bytes(serialization.Encoding.DER)
-        )
         return config | {
             "organisation_id": ORG,
             "agent_id": AGENT,
@@ -195,9 +260,7 @@ class PaymentsWorld(World):
                 "key": self.certificates.path(f"{AGENT}.key"),
             },
             "approvals": str(self.folder / "approvals.db"),
-            "routes": {
-                name: route | {"peer_identity": pin} for name, route in routes.items()
-            },
+            "routes": str(self.folder / "privatevault/routes.json"),
         }
 
     @property
@@ -233,11 +296,14 @@ class PaymentsWorld(World):
 
 
 __all__ = [
+    "ACCOUNTS",
+    "CFO",
     "KNOWN",
+    "OWNER",
     "READ",
     "STRANGE",
     "Account",
     "PaymentsWorld",
+    "example",
     "payment_file",
-    "signer",
 ]

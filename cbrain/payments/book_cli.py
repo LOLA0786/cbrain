@@ -1,8 +1,8 @@
-"""`cbrain-vendor-book`: the accounts that the owner knows.
+"""`cbrain-vendor-book`: the accounts that the owner knows, firm by firm.
 
-cbrain-vendor-book learn CONFIG LIST.csv   the first entries, looked through by you
-cbrain-vendor-book show  CONFIG            what stands in it
-cbrain-vendor-book serve CONFIG            the check reads, the sidecar writes
+cbrain-vendor-book learn CONFIG FIRM LIST.csv   the first list, read by a person
+cbrain-vendor-book show  CONFIG FIRM            what stands in it
+cbrain-vendor-book serve CONFIG                 the check reads, the sidecar writes
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in ("learn", "show", "serve"):
         command = commands.add_parser(name)
         command.add_argument("config")
+        if name != "serve":
+            command.add_argument("firm")
         if name == "learn":
             command.add_argument("list")
     args = parser.parse_args(argv)
@@ -50,7 +52,7 @@ def _run(args: argparse.Namespace) -> None:
     )
     book = Book(strict.path(config, "database"))
     if args.command == "learn":
-        count = book.learn(read_list(Path(args.list).read_bytes()))
+        count = book.learn(args.firm, read_list(Path(args.list).read_bytes()))
         print(
             f"{count} accounts learned. From now on the owner signs for each new one."
         )
@@ -58,7 +60,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.command == "show":
         claims = [
             Claim("", vendor.name, account)
-            for vendor in book.vendors()
+            for vendor in book.vendors(args.firm)
             for account in vendor.accounts
         ]
         print(write_list(claims), end="")

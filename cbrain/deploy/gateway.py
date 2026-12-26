@@ -135,6 +135,9 @@ def load(raw: object) -> Gateway:
 
 
 def _routes(raw: object) -> dict[str, ToolRoute]:
+    """An object, or the path of the file that holds it."""
+    if isinstance(raw, str):
+        raw = strict.json_file(strict.path({"routes": raw}, "routes"))
     if not isinstance(raw, dict) or not raw:
         raise ConfigurationError("routes must name at least one action")
     routes = {}

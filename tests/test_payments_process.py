@@ -1,29 +1,39 @@
 """From a payment file, or from Tally, to the owner's yes, and into the vendor book.
 
 PrivateVault (secure profile), the sidecar and the vendor book are processes of their
-own. The owner's signature is made by PrivateVault's own `pv approve` code here, and on
-a phone in tests/test_desk_browser.py.
+own, and PrivateVault runs on the files made from the company's one. The people sign
+with keys of the test here, and on a phone in tests/test_payments_browser.py.
 """
 
 from __future__ import annotations
 
+import csv
+import json
 import sqlite3
 import threading
 import time
 
 import pytest
 from payments_world import (
+    ACCOUNTS,
+    CFO,
     KNOWN,
+    OWNER,
     STRANGE,
     Account,
     PaymentsWorld,
     payment_file,
-    signer,
 )
-from sidecar_world import ORG
 
-from cbrain.execution.approval import QuestionState, run_approved
+from cbrain.deploy import gateway as gateway_file
+from cbrain.desk import register
+from cbrain.desk.people import DeskError, fingerprint
+from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
 from cbrain.payments.book import Book
+from cbrain.payments.cli import main
+
+authority = pytest.importorskip("agent_dna.authority_v01")
+SigningKey = pytest.importorskip("nacl.signing").SigningKey
 
 GUPTA, VERMA = KNOWN["Gupta Traders"], KNOWN["Verma Steel"]
 
@@ -31,7 +41,6 @@ GUPTA, VERMA = KNOWN["Gupta Traders"], KNOWN["Verma Steel"]
 @pytest.fixture(scope="module")
 def running(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(signer, "ORGANISATION", ORG)
         world = PaymentsWorld(tmp_path_factory.mktemp("payments"))
         for name, value in world.environment.items():
             patch.setenv(name, value)
@@ -51,6 +60,9 @@ def world(running):
             "DELETE FROM vendors WHERE vendor_id NOT IN"
             " (SELECT vendor_id FROM accounts)"
         )
+    with sqlite3.connect(running.folder / "desk/desk.db") as db:
+        db.execute("DELETE FROM signatures")
+    (running.folder / "findings.db").unlink(missing_ok=True)
     for path in running.ready.iterdir():
         path.unlink()
     running.tally.accounts = dict(KNOWN)
@@ -105,27 +117,36 @@ def test_a_changed_account_stops_the_file_until_the_owner_signs(world, capsys):
     # Asked once, however often the file is checked.
     assert world.command("check", file) == 1
     (question,) = waiting(world)
+    assert question.intent.capability == "payments.accept_account.steel.step1"
     assert question.execution_action["parameters"] == {
+        "firm": "steel",
         "vendor_id": question.intent.arguments["vendor_id"],
         "vendor_name": "Gupta Traders",
         "ifsc": STRANGE.ifsc,
         "account": STRANGE.number,
+        "up_to_paise": 5_00_000_00,
     }
-    assert question.intent.evidence == {
+    evidence = question.intent.evidence
+    assert evidence.pop("checked_by")
+    assert evidence == {
+        "firm_name": "Sharma Steel Pvt Ltd",
+        "plant": "Rajkot",
         "found_in": "today.csv, line 3",
         "old_account": str(GUPTA),
         "name_there": "M/s GUPTA TRADERS",
         "to_be_paid": "₹1,25,000.50",
     }
 
-    world.sign(question.intent.request_id)
+    assert world.answer(ACCOUNTS, question.intent.request_id) == "APPROVED"
     capsys.readouterr()
     assert world.command("check", file, "--wait", "1") == 0
     assert "Every account is known" in capsys.readouterr().out
     assert len(ready(world)) == 1
     with sqlite3.connect(world.folder / "book.db") as db:
-        rows = db.execute("SELECT number FROM accounts WHERE how='APPROVED'").fetchall()
-    assert rows == [(STRANGE.number,)]
+        rows = db.execute(
+            "SELECT firm, number, up_to_paise FROM accounts WHERE how='APPROVED'"
+        ).fetchall()
+    assert rows == [("steel", STRANGE.number, 5_00_000_00)]
 
 
 def test_the_owners_no_stays_a_no(world, capsys):
@@ -133,19 +154,18 @@ def test_the_owners_no_stays_a_no(world, capsys):
     assert world.command("check", file) == 1
     assert "the name looks like Gupta Traders, and is not" in capsys.readouterr().out
     (question,) = waiting(world)
-    assert question.intent.capability == "payments.vendor.accept_vendor"
+    assert question.intent.capability == "payments.accept_vendor.steel.step1"
     assert question.intent.evidence["looks_like"] == "Gupta Traders"
-    with sqlite3.connect(world.folder / "approvals.db") as db:
-        db.execute("UPDATE approval_questions SET state='REFUSED'")
+    assert world.answer(OWNER, question.intent.request_id, "DENY") == "REFUSED"
 
     assert world.command("check", file, "--wait", "1") == 1  # and does not wait
-    assert "the owner said NO" in capsys.readouterr().out
+    assert "the approver said NO" in capsys.readouterr().out
     assert waiting(world) == [] and ready(world) == []
     assert world.command("check", file, "--ask-again") == 1
     assert len(waiting(world)) == 1
 
 
-def test_the_owner_is_not_asked_to_accept_a_broken_number(world, capsys):
+def test_nobody_is_asked_to_accept_a_broken_number(world, capsys):
     file = put(
         world,
         ("Verma Steel", Account(VERMA.ifsc, VERMA.number.lstrip("0")), "5", "INV 1"),
@@ -199,7 +219,7 @@ def test_an_empty_book_is_an_error_and_not_a_book_of_strangers(world, capsys):
         assert "the vendor book is empty" in capsys.readouterr().err
     finally:
         with sqlite3.connect(world.folder / "book.db") as db:
-            db.executemany("INSERT INTO accounts VALUES (?,?,?,?,?)", accounts)
+            db.executemany("INSERT INTO accounts VALUES (?,?,?,?,?,?,?)", accounts)
 
 
 def test_the_first_list_comes_from_tally(world, tmp_path, capsys):
@@ -209,7 +229,7 @@ def test_the_first_list_comes_from_tally(world, tmp_path, capsys):
     assert world.command("tally", "--save", str(saved)) == 0
     claims = read_list(saved.read_bytes())
     assert {claim.name: claim.account for claim in claims} == KNOWN
-    assert Book(tmp_path / "new.db").learn(claims) == 2
+    assert Book(tmp_path / "new.db").learn("steel", claims) == 2
     assert world.command("tally", "--save", str(saved)) == 2  # never over another file
     assert world.command("tally-fields") == 0
     said = capsys.readouterr().out
@@ -219,7 +239,6 @@ def test_the_first_list_comes_from_tally(world, tmp_path, capsys):
 
 def test_the_check_cannot_write_into_the_book(world):
     """Taken over, it has one token, and that one reads."""
-    import json
     import urllib.error
     import urllib.request
 
@@ -248,7 +267,7 @@ def test_the_runner_does_what_was_signed(world):
     thread = threading.Thread(target=run, args=(config, stop))
     thread.start()
     try:
-        world.sign(question.intent.request_id)
+        world.answer(CFO, question.intent.request_id)
         for _ in range(200):
             if (
                 world.approvals.question(question.intent.request_id).state
@@ -275,5 +294,309 @@ def test_when_a_part_is_away_nothing_is_ready(world, monkeypatch, capsys):
     monkeypatch.setenv("PV_API_KEY", "wrong")
     changed = put(world, ("Gupta Traders", STRANGE, "5", "INV 1"))
     assert world.command("check", changed) == 1
-    assert "COULD NOT BE ASKED: CONTROL_FAILURE" in capsys.readouterr().out
+    assert "NOBODY COULD BE ASKED: CONTROL_FAILURE" in capsys.readouterr().out
     assert ready(world) == [] and waiting(world) == []
+
+
+# ------------------------------------------------------------ who, and how much
+
+
+def asked(world, amount: str, name: str = "Gupta Traders", account=STRANGE):
+    assert world.command("check", put(world, (name, account, amount, "INV 1"))) == 1
+    (question,) = waiting(world)
+    return question
+
+
+def allowed(world) -> dict[str, int]:
+    with sqlite3.connect(world.folder / "book.db") as db:
+        return dict(
+            db.execute("SELECT number, up_to_paise FROM accounts WHERE how='APPROVED'")
+        )
+
+
+def test_each_amount_has_its_people(world):
+    question = asked(world, "2000000")
+    assert question.intent.capability.endswith("steel.step2")
+    with pytest.raises(DeskError, match="somebody else"):
+        world.answer(ACCOUNTS, question.intent.request_id)
+    # The accounts head does not even see it.
+    desk = world.desk_here
+    for who, count in {ACCOUNTS: 0, CFO: 1, OWNER: 1}.items():
+        public = authority.encode_public_key(world.keys[who])
+        person = desk.people.person(public)
+        assert len(desk.questions(person, {"language": "en"})["waiting"]) == count
+    assert world.answer(CFO, question.intent.request_id) == "APPROVED"
+    (result,) = world.carry_out()
+    assert result.status.value == "EXECUTED", result.reason
+    assert allowed(world) == {STRANGE.number: 50_00_000_00}
+
+
+def test_a_large_payment_takes_two(world):
+    question = asked(world, "20000000.00")
+    number = question.intent.request_id
+    assert question.intent.capability.endswith("steel.step3")
+    assert world.answer(CFO, number) == "WAITING"
+    assert world.carry_out() == [] and allowed(world) == {}
+    assert world.approvals.question(number).signed_by == (CFO,)
+    with pytest.raises(ApprovalError, match="signed already"):
+        world.answer(CFO, number)
+    assert world.answer(OWNER, number) == "APPROVED"
+    (result,) = world.carry_out()
+    assert result.status.value == "EXECUTED", result.reason
+    assert allowed(world) == {STRANGE.number: 100_00_00_000_00}
+
+
+def test_one_no_outweighs_a_yes(world):
+    number = asked(world, "20000000").intent.request_id
+    world.answer(CFO, number)
+    assert world.answer(OWNER, number, "DENY") == "REFUSED"
+    assert world.carry_out() == [] and allowed(world) == {}
+
+
+def test_who_said_yes_can_still_say_no(world):
+    number = asked(world, "20000000").intent.request_id
+    world.answer(CFO, number)
+    assert world.answer(CFO, number, "DENY") == "REFUSED"
+
+
+def test_an_amount_that_nobody_may_approve(world, capsys):
+    file = put(world, ("Gupta Traders", STRANGE, "1000000001", "INV 1"))
+    assert world.command("check", file) == 1
+    assert "nobody at Sharma Steel Pvt Ltd may approve" in capsys.readouterr().out
+    assert waiting(world) == []
+
+
+def test_a_yes_for_small_payments_is_not_one_for_large_ones(world, capsys):
+    world.answer(ACCOUNTS, asked(world, "100000").intent.request_id)
+    world.carry_out()
+    assert world.command("check", put(world, ("G", STRANGE, "500000", "INV 2"))) == 0
+
+    question = asked(world, "500000.01")
+    said = capsys.readouterr().out
+    assert "ABOVE THE LIMIT" in said and "approved up to ₹5,00,000" in said
+    assert question.intent.capability == "payments.raise_limit.steel.step2"
+    assert question.intent.evidence["until_now"] == "₹5,00,000"
+    world.answer(CFO, question.intent.request_id)
+    world.carry_out()
+    assert allowed(world) == {STRANGE.number: 50_00_000_00}
+    # A smaller yes that comes later takes nothing away.
+    file = put(world, ("Gupta Traders", STRANGE, "4000000", "INV 3"))
+    assert world.command("check", file) == 0
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"up_to_paise": 100_00_00_000_00},
+        {"up_to_paise": 5_00_000_01},
+        {"firm": "exports"},
+        {"up_to_paise": -1},
+    ],
+)
+def test_a_check_that_was_taken_over_cannot_stretch_a_small_yes(world, changed):
+    """It asks under the small step for something larger, or for another firm.
+    PrivateVault stops that before anybody is asked."""
+    gateway = gateway_file.load(
+        json.loads((world.folder / "gateway.json").read_text("utf-8"))
+    )
+    intent = gateway.intent(
+        "payments.accept_account.steel.step1",
+        "taken-over-1",
+        arguments={
+            "firm": "steel",
+            "vendor_id": "V-1",
+            "vendor_name": "Gupta Traders",
+            "ifsc": STRANGE.ifsc,
+            "account": STRANGE.number,
+            "up_to_paise": 5_00_000_00,
+        }
+        | changed,
+    )
+    result = gateway.runtime.execute(intent, pytest.fail)
+    assert result.status.value == "BLOCKED"
+    assert result.reason == "privatevault_block:operation_registry"
+    assert waiting(world) == [] and allowed(world) == {}
+
+
+def test_one_firm_does_not_know_the_accounts_of_the_other(world):
+    world.answer(OWNER, asked(world, "100").intent.request_id)
+    world.carry_out()
+    file = put(world, ("Gupta Traders", STRANGE, "100", "INV 1"))
+    assert world.command("check", file) == 0
+    exports = {"firm": "exports"}
+    raw = {k: v for k, v in world.payments_config.items() if k != "plant"} | exports
+    world.write("exports.json", raw)
+    assert main(["check", str(world.folder / "exports.json"), file]) == 1
+    (question,) = waiting(world)
+    # And it has its own steps: here the accounts head has no say at all.
+    assert question.intent.capability == "payments.accept_account.exports.step1"
+    with pytest.raises(DeskError, match="somebody else"):
+        world.answer(ACCOUNTS, question.intent.request_id)
+
+
+# ---------------------------------------------------------------- the first weeks
+
+
+def test_observing_stops_nothing_and_counts(world, capsys):
+    world.write("observe.json", world.payments_config | {"mode": "observe"})
+
+    def run(command: str, *more: str) -> tuple[int, str]:
+        capsys.readouterr()
+        code = main([command, str(world.folder / "observe.json"), *more])
+        return code, capsys.readouterr().out
+
+    right = put(world, ("Gupta Traders", STRANGE, "100", "INV 1"))
+    code, said = run("check", right)
+    assert code == 0 and "This would have been stopped. Nothing was" in said
+    assert run("check", right)[0] == 0  # the same file: counted once
+    (question,) = waiting(world)
+    world.answer(ACCOUNTS, question.intent.request_id)
+    world.carry_out()
+
+    other = Account("ICIC0000009", "123123123123")
+    code, _ = run(
+        "check",
+        put(
+            world,
+            ("Verma Steel", other, "200", "INV 2"),
+            ("Verma Steel", VERMA, "300", "INV 3"),
+            ("Verma Steel", VERMA, "300", "INV 3"),
+        ),
+    )
+    (question,) = waiting(world)
+    world.answer(OWNER, question.intent.request_id, "DENY")
+    run("check", put(world, ("Newcomer", Account("ICIC0000009", "777777777"), "1", "")))
+    broken = world.folder / "broken.csv"
+    broken.write_text("what is this")
+    assert run("check", str(broken))[0] == 2
+
+    fine = put(world, ("Gupta Traders", GUPTA, "50", "INV 9"))
+    code, said = run("check", fine)
+    assert code == 0 and "OBSERVING. Every account is known" in said
+
+    assert ready(world) == []
+    said = run("report", "--days", "7")[1]
+    assert "Sharma Steel Pvt Ltd, the last 7 days" in said
+    for name, value in {
+        "files, and Tally": "5",
+        "not readable": "1",
+        "payments": "6, ₹951",
+        "accounts asked about": "3",
+        "they said: right": "1",
+        "they said: NO": "1",
+        "no answer yet": "1",
+        "same payment twice": "1",
+    }.items():
+        (line,) = [line for line in said.splitlines() if name in line]
+        assert line.split(name)[1].split("<-")[0].strip() == value, said
+
+
+# ------------------------------------------------------------------- the auditor
+
+
+@pytest.fixture()
+def exported(world, tmp_path):
+    """A yes, a yes of two, a no; and one of the phones is gone since."""
+    small = asked(world, "100").intent.request_id
+    world.answer(ACCOUNTS, small)
+    world.carry_out()
+    big = asked(world, "20000000", "Verma Steel", Account("ICIC0000009", "1" * 12))
+    for who in (CFO, OWNER):
+        world.answer(who, big.intent.request_id)
+    world.carry_out()
+    no = asked(world, "7", "Newcomer", Account("ICIC0000009", "2" * 12))
+    world.answer(OWNER, no.intent.request_id, "DENY")
+    folder = tmp_path / "december"
+    count = register.export(
+        world.desk_here.people, world.approvals, folder, since=0, until=time.time() + 1
+    )
+    assert count == 4
+    return folder
+
+
+def test_the_auditor_sees_who_what_when_and_on_which_phone(world, exported):
+    with open(exported / "register.csv", encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(r["person"], r["answer"], r["result"]) for r in rows] == [
+        ("Meena Shah", "YES", "done"),
+        ("Ravi Iyer", "YES", "done"),
+        ("Mr Sharma", "YES", "done"),
+        ("Mr Sharma", "NO", "not done"),
+    ]
+    first, second, third, _ = rows
+    assert first["new_account"] == str(STRANGE)
+    assert first["account_until_now"] == str(GUPTA)
+    assert first["approved_up_to"] == "₹5,00,000" and first["to_be_paid"] == "₹100"
+    assert first["firm"] == "Sharma Steel Pvt Ltd" and first["plant"] == "Rajkot"
+    assert first["phone"] == "Test phone" and first["phone_key"].startswith("phone-")
+    assert first["privatevault_decision"] and second["request"] == third["request"]
+    count, root = register.verify(exported)
+    people = world.desk_here.people
+    assert (count, root) == (4, fingerprint(people.bundle()["keys"][0]["public_key"]))
+
+
+def change(folder, work) -> None:
+    path = folder / "papers.json"
+    document = json.loads(path.read_text("utf-8"))
+    work(document)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    # A careful forger: the register fits the changed papers.
+    text = register._register(document["papers"])
+    (folder / "register.csv").write_text(text, encoding="utf-8-sig")
+
+
+def forge(document) -> None:
+    """Another key in the place of the phone's, and a new signature with it."""
+    thief = SigningKey.generate()
+    artifact = document["papers"][0]["approval"]["artifact"]
+    for key in document["approvers"]["keys"]:
+        if key["key_id"] == artifact["approver_key_id"]:
+            key["public_key"] = authority.encode_public_key(thief)
+    document["papers"][0]["approval"]["artifact"] = authority.sign_document(
+        artifact, thief, signature_field="signature"
+    )
+
+
+def another_text(document) -> None:
+    document["papers"][0]["presentation"]["ask"] = "Something else?"
+
+
+def another_account(document) -> None:
+    action = document["papers"][0]["approval"]["request"]["action"]
+    action["parameters"]["account"] = "999999999999"
+
+
+def another_answer(document) -> None:
+    document["papers"][3]["approval"]["artifact"]["decision"] = "APPROVE"
+
+
+def another_person(document) -> None:
+    document["papers"][3]["approval"]["artifact"]["approver_principal"] = CFO
+
+
+@pytest.mark.parametrize(
+    "work", [forge, another_text, another_account, another_answer, another_person]
+)
+def test_papers_that_were_changed_do_not_hold(exported, work):
+    change(exported, work)
+    with pytest.raises(DeskError):
+        register.verify(exported)
+
+
+def test_a_register_that_says_something_else_does_not_hold(exported):
+    path = exported / "register.csv"
+    text = path.read_text("utf-8-sig")
+    path.write_text(text.replace("Meena Shah", "Mr Sharma"), "utf-8-sig")
+    with pytest.raises(DeskError, match="does not say what the papers say"):
+        register.verify(exported)
+
+
+def test_what_a_removed_phone_signed_stays_provable(world, tmp_path):
+    """The last one: the accounts head has left."""
+    world.answer(ACCOUNTS, asked(world, "100").intent.request_id)
+    people = world.desk_here.people
+    assert people.remove(ACCOUNTS) == 1
+    assert ACCOUNTS not in {key["principal"] for key in people.bundle()["keys"]}
+    folder = tmp_path / "later"
+    register.export(people, world.approvals, folder, since=0, until=time.time() + 1)
+    assert register.verify(folder)[0] == 1

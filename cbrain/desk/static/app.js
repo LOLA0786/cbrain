@@ -17,6 +17,8 @@ const WORDS = {
     different: "Jo dikhaya gaya aur jo sign hona tha woh alag hai. Kuch sign nahi hua. Office ko batayein.", offline: "Internet nahi mil raha. Dobara koshish karein.",
     old_link: "Yeh link purana hai ya ek baar chal chuka hai. Office se naya link maangein.", late: "Der ho gayi. Dobara koshish karein.",
     not_allowed: "Is phone ko abhi haan kehne ki ijaazat nahi hai. Office se poochein.", answered: "Is sawaal ka jawab ho chuka hai, ya samay nikal gaya.",
+    all: "Poori jaankari", signed: "Haan kar chuke: {names}", waits: "Aapki haan mil gayi. {n} aur ki haan baaki hai.", needed: "{n} logon ki haan chahiye.",
+    not_yours: "Yeh manzoori kisi aur ko deni hai.",
   },
   hi: {
     name: "हिन्दी", lang: "hi",
@@ -32,6 +34,8 @@ const WORDS = {
     different: "जो दिखाया गया और जो साइन होना था वह अलग है। कुछ साइन नहीं हुआ। ऑफ़िस को बताएँ।", offline: "इंटरनेट नहीं मिल रहा। दोबारा कोशिश करें।",
     old_link: "यह लिंक पुराना है या एक बार चल चुका है। ऑफ़िस से नया लिंक माँगें।", late: "देर हो गई। दोबारा कोशिश करें।",
     not_allowed: "इस फ़ोन को अभी हाँ कहने की इजाज़त नहीं है। ऑफ़िस से पूछें।", answered: "इस सवाल का जवाब हो चुका है, या समय निकल गया।",
+    all: "पूरी जानकारी", signed: "हाँ कर चुके: {names}", waits: "आपकी हाँ मिल गई। {n} और की हाँ बाक़ी है।", needed: "{n} लोगों की हाँ चाहिए।",
+    not_yours: "यह मंज़ूरी किसी और को देनी है।",
   },
   en: {
     name: "English", lang: "en",
@@ -47,6 +51,8 @@ const WORDS = {
     different: "What was shown and what was to be signed differ. Nothing was signed. Tell the office.", offline: "No internet. Please try again.",
     old_link: "This link is too old, or was used already. Ask the office for a new one.", late: "This took too long. Please try again.",
     not_allowed: "This phone may not say yes yet. Ask the office.", answered: "This question has its answer already, or its time is over.",
+    all: "All details", signed: "Said yes: {names}", waits: "Your yes is in. {n} more to come.", needed: "{n} people have to say yes.",
+    not_yours: "Somebody else has to approve this.",
   },
 };
 
@@ -158,10 +164,18 @@ async function api(path, body = {}) {
   return answer;
 }
 
+// For the record: which phone signed. It is what the browser says of itself.
+function device() {
+  const said = navigator.userAgent;
+  const make = /iPhone|iPad|Android[^;)]*(?:; ?[^;)]+)?|Macintosh|Windows|Linux/.exec(said)?.[0] ?? "";
+  const browser = /Edg|SamsungBrowser|Firefox|Chrome|Safari/.exec(said)?.[0] ?? "";
+  return [make, browser].filter(Boolean).join(", ");
+}
+
 async function enrol(code) {
   return withKey(async (key) => {
     const document = { spec: "cbrain-desk-enrol/0.1", origin: location.origin, code };
-    return api("enrol", { code, public_key: key.publicKey, signature: await key.sign(document) });
+    return api("enrol", { code, device: device(), public_key: key.publicKey, signature: await key.sign(document) });
   });
 }
 
@@ -207,6 +221,11 @@ function element(tag, content, attributes = {}) {
 // Characters that nobody sees can turn a text around. Hindi's two joiners stay.
 const visible = (value) => (typeof value === "string" ? value : canonical(value))
   .replace(/(?![\u200c\u200d])\p{C}/gu, (char) => `[U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
+
+const rupees = (paise) => new Intl.NumberFormat("en-IN", {
+  style: "currency", currency: "INR", minimumFractionDigits: paise % 100 ? 2 : 0,
+}).format(paise / 100);
+const formed = (form, value) => (form === "rupees" && Number.isSafeInteger(value) ? rupees(value) : visible(value));
 
 const rows = (list) => element("dl", list.map(([label, value]) =>
   element("div", [element("dt", label), element("dd", value)])));
@@ -278,7 +297,7 @@ async function refresh() {
   clearTimeout(timer);
   const answer = await api("questions", { language });
   screen = refresh;
-  const now = canonical([language, answer.waiting.map((q) => [q.request_id, q.again]), answer.recent]);
+  const now = canonical([language, answer.waiting.map((q) => [q.request_id, q.again, q.signed_by]), answer.recent]);
   if (now !== last || !view.querySelector("[data-open]")) {
     last = now;
     list(answer);
@@ -308,29 +327,39 @@ function asking(question, now) {
   const { presentation, action } = question;
   const labels = Object.fromEntries(presentation.signed.map(([name, label]) => [name, label]));
   const names = Object.keys(action.parameters);
-  const order = [...presentation.signed.map(([name]) => name).filter((name) => names.includes(name)), ...names];
+  const order = new Set([...presentation.signed.map(([name]) => name).filter((name) => names.includes(name)), ...names]);
   // The values come from what gets signed, not from the text around it.
-  const signed = [...new Set(order)]
-    .map((name) => [labels[name] ?? visible(name), visible(action.parameters[name])]);
+  const signed = [...order].map((name) => [name, labels[name] ?? visible(name), formed(presentation.forms[name], action.parameters[name])]);
+  const said = presentation.said.filter(([name]) => !names.includes(name));
+  const main = presentation.main.map((name) => [...signed, ...said].find((row) => row[0] === name)).filter(Boolean);
+  const pairs = (list) => rows(list.map(([, label, value]) => [label, value]));
+  const facts = [
+    element("h2", word("signs")), pairs(signed),
+    ...(said.length ? [element("h2", word("said")), pairs(said)] : []),
+    rows([[word("agent"), presentation.agent]]),
+  ];
   const minutes = Math.max(1, Math.round((question.expires_at - now) / 60));
+  const missing = question.needed - question.signed_by.length;
   const decide = (decision) => async () => {
     clearTimeout(timer);
     await answer(question, decision);
     last = "";
     await refresh();
   };
+  const no = button(presentation.no, "no", decide("DENY"));
   return element("section", [
     element("h1", presentation.ask),
     ...(question.again ? [element("p", word("retry"), { class: "bad" }), element("p", question.again, { class: "soft" })] : []),
-    ...(presentation.note ? [element("p", presentation.note, { class: "note" })] : []),
-    element("h2", word("signs")), rows(signed),
-    ...(presentation.said.length ? [element("h2", word("said")), rows(presentation.said.map(([, label, value]) => [label, value]))] : []),
-    rows([[word("agent"), presentation.agent]]),
-    element("p", minutes < 120 ? word("left", { n: minutes }) : word("hours", { n: Math.floor(minutes / 60) }), { class: "soft" }),
-    element("div", [
-      button(presentation.yes, "yes", decide("APPROVE")),
-      button(presentation.no, "no", decide("DENY")),
-    ], { class: "choose" }),
+    ...(question.signed_by.length ? [element("p", word("signed", { names: question.signed_by.join(", ") }), { class: "yes-said" })] : []),
+    ...(question.yours ? [element("p", word("waits", { n: Math.max(1, missing) }), { class: "note" })]
+      : presentation.note ? [element("p", presentation.note, { class: "note" })] : []),
+    // Without a short list everything is open.
+    ...(main.length ? [pairs(main), element("details", [element("summary", word("all")), ...facts])] : facts),
+    element("p", [
+      minutes < 120 ? word("left", { n: minutes }) : word("hours", { n: Math.floor(minutes / 60) }),
+      ...(question.needed > 1 ? [". " + word("needed", { n: question.needed })] : []),
+    ], { class: "soft" }),
+    element("div", question.yours ? [no] : [button(presentation.yes, "yes", decide("APPROVE")), no], { class: "choose" }),
   ], { "data-open": question.request_id });
 }
 
