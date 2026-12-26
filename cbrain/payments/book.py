@@ -6,6 +6,10 @@ check has the first: with it, it reads, and reports each file before it lets it 
 
 The count of what went to an account is kept here and not with the check. Two plants of
 a firm have a check each, and one limit.
+
+Here is also the switch that stops everything. The desk may have a third token, which
+can do that and nothing else. Starting again takes the sidecar's token, and so the
+signatures that PrivateVault wants to see.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -63,7 +68,22 @@ _SCHEMA = (
         at REAL NOT NULL,
         PRIMARY KEY (firm, file, ifsc, number)
     )""",
+    """CREATE TABLE IF NOT EXISTS stops (
+        id TEXT PRIMARY KEY,
+        by TEXT NOT NULL,
+        at REAL NOT NULL,
+        ended_at REAL
+    )""",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class Stop:
+    """Everything is stopped, for all firms."""
+
+    id: str
+    by: str
+    at: float
 
 
 class Book:
@@ -98,6 +118,8 @@ class Book:
         limits are looked at again under one lock: another file may have used them up
         since the check has asked. Observing, it only counts."""
         with self._change() as db:
+            if not observe:
+                self._require_running(db)
             went = self._passed(db, firm, file)
             rows = db.execute(
                 "SELECT ifsc, number, up_to_paise FROM accounts WHERE firm=?", (firm,)
@@ -154,7 +176,54 @@ class Book:
         """What the owner has signed: this account, up to this much in DAYS. False if
         the book allows it already."""
         with self._change() as db:
+            self._require_running(db)
             return self._add(db, firm, vendor_id, name, account, up_to, "APPROVED")
+
+    def forget(self, firm: str, account: Account) -> None:
+        """This account is not known any more. Whoever wants to pay it has to ask."""
+        with self._change() as db:
+            gone = db.execute(
+                "DELETE FROM accounts WHERE firm=? AND ifsc=? AND number=?",
+                (firm, account.ifsc, account.number),
+            ).rowcount
+        if not gone:
+            raise PaymentDataError(f"{account} is not in the book of {firm}")
+
+    def stop(self, stop_id: str, by: str) -> None:
+        """From now on no file passes and no account is added. The same stop told twice
+        is one: it does not come back after it has ended."""
+        with self._change() as db:
+            db.execute(
+                "INSERT INTO stops VALUES (?,?,?,NULL) ON CONFLICT DO NOTHING",
+                (stop_id, by, self._clock()),
+            )
+
+    def stopped(self) -> Stop | None:
+        with self._change() as db:
+            return self._stopped(db)
+
+    def restart(self, stop_id: str) -> None:
+        """What was signed is the end of this stop. If somebody has stopped everything
+        once more since, that one stays."""
+        with self._change() as db:
+            now = self._stopped(db)
+            if now is None or now.id != stop_id:
+                raise PaymentDataError("this is not the stop that holds")
+            db.execute(
+                "UPDATE stops SET ended_at=? WHERE ended_at IS NULL", (self._clock(),)
+            )
+
+    @staticmethod
+    def _stopped(db: sqlite3.Connection) -> Stop | None:
+        row = db.execute(
+            "SELECT id, by, at FROM stops WHERE ended_at IS NULL"
+            " ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        return None if row is None else Stop(*row)
+
+    def _require_running(self, db: sqlite3.Connection) -> None:
+        if (stop := self._stopped(db)) is not None:
+            raise PaymentDataError(f"everything is stopped, by {stop.by}")
 
     def _add(
         self,
@@ -208,14 +277,17 @@ class Book:
             db.execute("COMMIT")
 
 
-def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
+def create_app(
+    book: Book, *, read_token: str, write_token: str, stop_token: str | None = None
+) -> Any:
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    if min(len(read_token), len(write_token)) < 32 or read_token == write_token:
-        raise ValueError("the two tokens must differ, and have 32 characters or more")
+    tokens = [token for token in (read_token, write_token, stop_token) if token]
+    if min(map(len, tokens)) < 32 or len(set(tokens)) != len(tokens):
+        raise ValueError("the tokens must differ, and have 32 characters or more")
 
     def allowed(request: Request, token: str) -> bool:
         given = request.headers.get("authorization", "").encode("utf-8", "replace")
@@ -268,11 +340,46 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
             return JSONResponse({"error": str(exc)}, status_code=422)
         return JSONResponse({"added": added})
 
+    async def stopped(request: Request) -> Response:
+        if not (
+            allowed(request, read_token)
+            or (stop_token and allowed(request, stop_token))
+        ):
+            return JSONResponse({"error": "token"}, status_code=401)
+        stop = book.stopped()
+        return JSONResponse({"stopped": asdict(stop) if stop else None})
+
+    async def stop(request: Request) -> Response:
+        if not stop_token or not allowed(request, stop_token):
+            return JSONResponse({"error": "token"}, status_code=401)
+        try:
+            body = json.loads(await _body(request, MAX_BODY) or b"")
+            stop_id = _stop_id(body["id"])
+            book.stop(stop_id, clean_name(body["by"]))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        return JSONResponse({"stopped": True})
+
+    async def restart(request: Request) -> Response:
+        if not allowed(request, write_token):
+            return JSONResponse({"error": "token"}, status_code=401)
+        try:
+            body = json.loads(await _body(request, MAX_BODY) or b"")
+            if set(body) != {"stop"}:
+                raise PaymentDataError("this is not the end of a stop")
+            book.restart(_stop_id(body["stop"]))
+        except (ValueError, KeyError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        return JSONResponse({"restarted": True})
+
     return Starlette(
         routes=[
             Route("/v1/vendors", vendors, methods=["GET"]),
             Route("/v1/accounts", accept, methods=["POST"]),
             Route("/v1/passed", let_pass, methods=["POST"]),
+            Route("/v1/stop", stopped, methods=["GET"]),
+            Route("/v1/stop", stop, methods=["POST"]),
+            Route("/v1/restart", restart, methods=["POST"]),
         ]
     )
 
@@ -305,15 +412,19 @@ def _file_from(body: Any) -> tuple[str, str, dict[Account, int], bool]:
     return firm, file, sums, observe
 
 
-class BookClient:
-    """The check's side of it."""
+def _stop_id(value: object) -> str:
+    if not isinstance(value, str) or _DIGEST.fullmatch(value) is None:
+        raise PaymentDataError("a stop has 64 letters and digits")
+    return value
 
-    def __init__(
-        self, address: str, *, firm: str, token: str, ca_file: str | None = None
-    ) -> None:
+
+class StopLine:
+    """The desk's side: it can stop everything, and see how it stands."""
+
+    def __init__(self, address: str, *, token: str, ca_file: str | None = None) -> None:
         if not address.startswith("https://"):
             raise ValueError("the book's address must be https")
-        self._firm, self._token = firm, token
+        self._token = token
         self._address = address.rstrip("/")
         self._tls = ssl.create_default_context(cafile=ca_file)
 
@@ -329,6 +440,35 @@ class BookClient:
         )
         with opener.open(request, timeout=10) as response:
             return json.loads(response.read(MAX_ANSWER + 1))
+
+    def stop(self, stop_id: str, by: str) -> None:
+        try:
+            answer = self._call("/v1/stop", {"id": stop_id, "by": by})
+        except (OSError, ValueError) as exc:
+            raise _silent(exc) from exc
+        if answer != {"stopped": True}:
+            raise PaymentDataError("the vendor book did not stop")
+
+    def stopped(self) -> Stop | None:
+        try:
+            found = self._call("/v1/stop")["stopped"]
+            return None if found is None else Stop(**found)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise _silent(exc) from exc
+
+
+def _silent(exc: Exception) -> PaymentDataError:
+    return PaymentDataError(f"the vendor book does not answer: {type(exc).__name__}")
+
+
+class BookClient(StopLine):
+    """The check's side of it. With its token it cannot stop, and cannot restart."""
+
+    def __init__(
+        self, address: str, *, firm: str, token: str, ca_file: str | None = None
+    ) -> None:
+        super().__init__(address, token=token, ca_file=ca_file)
+        self._firm = firm
 
     def let_pass(self, file: str, sums: Mapping[Account, int], observe: bool) -> None:
         """Nothing goes to the bank that the book has not counted."""
@@ -352,9 +492,7 @@ class BookClient:
                 f"the vendor book did not count this file: {exc.code}"
             ) from exc
         except (OSError, ValueError) as exc:
-            raise PaymentDataError(
-                f"the vendor book does not answer: {type(exc).__name__}"
-            ) from exc
+            raise _silent(exc) from exc
         if answer != {"passed": True}:
             raise PaymentDataError("the vendor book did not count this file")
 
@@ -363,9 +501,7 @@ class BookClient:
         try:
             found = [from_json(value) for value in self._call(path)["vendors"]]
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise PaymentDataError(
-                f"the vendor book does not answer: {type(exc).__name__}"
-            ) from exc
+            raise _silent(exc) from exc
         if not found:
             raise PaymentDataError(
                 f"the vendor book is empty for {self._firm}. Let it learn first"
@@ -446,4 +582,12 @@ def read_list(content: bytes) -> list[Claim]:
     return claims
 
 
-__all__ = ["Book", "BookClient", "create_app", "read_list", "write_list"]
+__all__ = [
+    "Book",
+    "BookClient",
+    "Stop",
+    "StopLine",
+    "create_app",
+    "read_list",
+    "write_list",
+]

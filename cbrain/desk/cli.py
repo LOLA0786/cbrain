@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from importlib import import_module
@@ -52,6 +52,7 @@ class Config:
     wording: str
     approval_policy: str | None
     notify: dict[str, Any] | None
+    stop: dict[str, Any] | None
 
 
 def load(raw: object) -> Config:
@@ -60,7 +61,7 @@ def load(raw: object) -> Config:
         "config",
         needed=("origin", "listen", "organisation_id", "folder", "approvals")
         + ("question_minutes", "wording"),
-        optional=("tls", "notify", "approval_policy"),
+        optional=("tls", "notify", "approval_policy", "stop"),
     )
     listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
     host, port = strict.text(listen, "host"), strict.port(listen)
@@ -86,6 +87,14 @@ def load(raw: object) -> Config:
             notify, "notify", needed=("address_environment_variable", "body")
         )
         strict.text(notify, "address_environment_variable")
+    stop = config.get("stop")
+    if stop is not None:
+        stop = strict.object_of(
+            stop,
+            "stop",
+            needed=("address", "token_environment_variable"),
+            optional=("ca",),
+        )
     return Config(
         origin=origin,
         host=host,
@@ -103,6 +112,7 @@ def load(raw: object) -> Config:
             else None
         ),
         notify=notify,
+        stop=stop,
     )
 
 
@@ -112,16 +122,21 @@ def serve(config: Config) -> None:
     if people.organisation_id != config.organisation_id:
         raise ConfigurationError("this folder is the desk of another organisation")
     approvals = SqliteApprovals(config.approvals, ttl_seconds=config.ttl_seconds)
+    switch = _switch(config.stop, people, approvals) if config.stop else None
     desk = app.Desk(
         origin=config.origin,
         people=people,
         approvals=approvals,
         wording=Wording(strict.json_file(config.wording)),
         rules=Rules(config.approval_policy),
+        switch=switch,
     )
     stop = threading.Event()
     if config.notify is not None:
         _notify(config, config.notify, approvals, stop)
+    if switch is not None:
+        switch.tell()
+        _again("telling the vendor book", switch.tell, stop)
     try:
         import_module("uvicorn").run(
             app.create_app(desk),
@@ -135,6 +150,21 @@ def serve(config: Config) -> None:
         )
     finally:
         stop.set()
+
+
+def _switch(stop: dict[str, Any], people: People, approvals: SqliteApprovals) -> Any:
+    from cbrain.desk.stop import Switch
+    from cbrain.payments.book import StopLine
+
+    name = strict.text(stop, "token_environment_variable")
+    if not (token := os.environ.get(name)):
+        raise ConfigurationError(f"{name} is not set")
+    line = StopLine(
+        strict.text(stop, "address"),
+        token=token,
+        ca_file=strict.path(stop, "ca") if "ca" in stop else None,
+    )
+    return Switch(people, approvals, line)
 
 
 def _notify(
@@ -155,12 +185,16 @@ def _notify(
         send=post_to(address),
     )
 
+    _again("looking for questions", notifier.look, stop)
+
+
+def _again(what: str, work: Callable[[], object], stop: threading.Event) -> None:
     def watch() -> None:
         while not stop.wait(2.0):
             try:
-                notifier.look()
+                work()
             except Exception:
-                logging.getLogger("cbrain.desk").exception("looking for questions")
+                logging.getLogger("cbrain.desk").exception(what)
 
     threading.Thread(target=watch, daemon=True).start()
 

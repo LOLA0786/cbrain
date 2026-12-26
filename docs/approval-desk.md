@@ -49,6 +49,9 @@ link.
 - `approval_policy` is the file that PrivateVault has as `PV_APPROVAL_POLICY_FILE`. With
   it each person sees only what they may approve, and an action that needs two waits for
   the second. PrivateVault decides in the end. Without it one yes of anybody is enough.
+- `stop` is the address of the vendor book and the token that can stop everything. With it
+  "Sab roko" stands on the page; see `docs/payment-check.md`. Leave it out while the check
+  only observes: the button would promise something that does not happen.
 - `main` in the wording names the few values that stand on the screen at once. Everything
   that gets signed is one tap further.
 - `cbrain-desk export` and `verify` are for the auditor; see `docs/payment-check.md`.

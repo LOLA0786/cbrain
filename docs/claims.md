@@ -31,6 +31,8 @@ Evidence levels:
 | A payment file is ready only if its layout is known exactly and every account in it is in the vendor book | `independent-process` | `tests/test_payments_process.py`, `tests/test_payments.py` |
 | Who may approve how much, and at which firm, is enforced by PrivateVault: a payment check that was taken over cannot stretch a small yes | `independent-process` | `tests/test_payments_process.py::test_a_check_that_was_taken_over_cannot_stretch_a_small_yes`, `tests/test_payments_process.py::test_a_large_payment_takes_two` |
 | A limit holds for everything that goes to an account in 30 days: small pieces, several files and two plants at once do not get past it, in files that go through the check | `independent-process` | `tests/test_payments_process.py::test_one_small_yes_is_not_one_for_110_payments`, `tests/test_payments_process.py::test_pieces_in_several_files_count_together`, `tests/test_payments_process.py::test_when_two_plants_check_at_once_the_book_decides`, `tests/test_payments.py::test_many_files_at_once_do_not_get_past_the_limit` |
+| One person stops everything on the phone; two signatures that PrivateVault checks start it again, and neither the desk nor the check can | `independent-process` (Chromium, simulated sensor) | `tests/test_payments_browser.py::test_one_finger_stops_and_two_phones_start_again`, `tests/test_payments_process.py::test_nobody_starts_it_again_without_the_two`, `tests/test_payments_process.py::test_a_stop_in_the_middle_of_a_check` |
+| An approved action that its target refused is not called done | `independent-process` | `tests/test_payments_process.py::test_what_the_book_refused_is_not_called_done` |
 | The auditor's folder proves who approved which account, when and with which phone's key, without a server | `independent-process` | `tests/test_payments_process.py::test_papers_that_were_changed_do_not_hold` |
 | Only the owner's signed yes adds an account to the vendor book after the first list; the check itself cannot | `independent-process` | `tests/test_payments_process.py::test_the_check_cannot_write_into_the_book` |
 | The owner approves on a phone with a fingerprint; the server has no key that could approve, and the phone refuses a paper that differs from what it showed | `independent-process` (Chromium, simulated sensor) | `tests/test_desk_browser.py`, `tests/test_desk.py` |
@@ -53,6 +55,7 @@ Evidence levels:
 - “production ready approvals” without durable REVIEW pins
 - “works with (a bank's name)”, “works with Tally” before a real file or a real Tally was read
 - “stops every payment”: a person can still type one into the bank's website
+- “stops a hack of the bank”, “calls money back”: what has reached the bank is the bank's
 - “works on iPhone / Android” before it ran on a real one
 - “we already beat Microsoft / Zenity on enforcement coverage”
 - “computer use dials the open web from the agent pod” (must be sidecar / worker)

@@ -90,5 +90,15 @@
       }
     }
   ],
-  "vendor_book_peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  "vendor_book_peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "restart": {
+    "approvals": 2,
+    "roles": [
+      "cfo",
+      "promoter"
+    ],
+    "require": {
+      "promoter": 1
+    }
+  }
 }

@@ -2,6 +2,8 @@
 
 cbrain-vendor-book learn CONFIG FIRM LIST.csv   the first list, read by a person
 cbrain-vendor-book show  CONFIG FIRM            what stands in it
+cbrain-vendor-book forget CONFIG FIRM IFSC ACCOUNT   take a wrong account out
+cbrain-vendor-book stop  CONFIG "Your Name"     stop everything, if the phones cannot
 cbrain-vendor-book serve CONFIG                 the check reads, the sidecar writes
 """
 
@@ -9,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 from collections.abc import Sequence
 from importlib import import_module
@@ -16,7 +19,7 @@ from pathlib import Path
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
-from cbrain.payments.accounts import Claim
+from cbrain.payments.accounts import Account, Claim, clean_name
 from cbrain.payments.book import Book, create_app, read_list, write_list
 
 
@@ -27,11 +30,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("learn", "show", "serve"):
+    for name in ("learn", "show", "forget", "stop", "serve"):
         command = commands.add_parser(name)
         command.add_argument("config")
-        if name != "serve":
+        if name in ("learn", "show", "forget"):
             command.add_argument("firm")
+        if name == "forget":
+            command.add_argument("ifsc")
+            command.add_argument("account")
+        if name == "stop":
+            command.add_argument("name")
         if name == "learn":
             command.add_argument("list")
     args = parser.parse_args(argv)
@@ -49,6 +57,7 @@ def _run(args: argparse.Namespace) -> None:
         "config",
         needed=("listen", "tls", "database")
         + ("read_token_environment_variable", "write_token_environment_variable"),
+        optional=("stop_token_environment_variable",),
     )
     book = Book(strict.path(config, "database"))
     if args.command == "learn":
@@ -65,16 +74,27 @@ def _run(args: argparse.Namespace) -> None:
         ]
         print(write_list(claims), end="")
         return
+    if args.command == "forget":
+        account = Account.read(args.ifsc, args.account)
+        book.forget(args.firm, account)
+        print(f"{account} is out. Paying it needs a new yes.")
+        return
+    if args.command == "stop":
+        book.stop(secrets.token_hex(32), clean_name(args.name))
+        print("Everything is stopped. To start again: cbrain-payments restart")
+        return
     listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
     tls = strict.object_of(config["tls"], "tls", needed=("certificate", "key"))
-    tokens = []
-    for name in ("read_token_environment_variable", "write_token_environment_variable"):
-        variable = strict.text(config, name)
+    tokens = {}
+    for name in ("read_token", "write_token", "stop_token"):
+        if f"{name}_environment_variable" not in config:
+            continue
+        variable = strict.text(config, f"{name}_environment_variable")
         if not (token := os.environ.get(variable)):
             raise ConfigurationError(f"{variable} is not set")
-        tokens.append(token)
+        tokens[name] = token
     import_module("uvicorn").run(
-        create_app(book, read_token=tokens[0], write_token=tokens[1]),
+        create_app(book, **tokens),
         host=strict.text(listen, "host"),
         port=strict.port(listen),
         ssl_certfile=strict.path(tls, "certificate"),

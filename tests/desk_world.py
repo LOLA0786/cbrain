@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -84,9 +84,16 @@ class Phone:
             words, timeout=seconds * 1000
         )
 
+    def sees_no_more(self, words: str, seconds: float = 15) -> None:
+        playwright_api.expect(self.page.locator("main")).not_to_contain_text(
+            words, timeout=seconds * 1000
+        )
+
 
 class DeskWorld(World):
     """`World`, where the owner approves on a phone and in no other way."""
+
+    desk_environment: Mapping[str, str] = {}
 
     def __init__(self, folder: Path, port: int = 0, origin: str = "") -> None:
         self.desk_port = port or free_port()
@@ -103,7 +110,8 @@ class DeskWorld(World):
             "approvals": str(folder / "approvals.db"),
             "wording": str(ROOT / "deploy/wording.example.json"),
         }
-        del example["notify"], example["approval_policy"]
+        for part in ("notify", "approval_policy", "stop"):
+            del example[part]
         self.desk_config.write_text(json.dumps(example), encoding="utf-8")
         assert desk_command(["init", str(self.desk_config)]) == 0
         super().__init__(
@@ -117,7 +125,7 @@ class DeskWorld(World):
         with process(
             ["-m", "cbrain.desk.cli", "serve", str(self.desk_config)],
             self.desk_port,
-            {},
+            self.desk_environment,
             self.folder / "desk.log",
         ):
             yield

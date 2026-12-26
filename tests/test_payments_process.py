@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -19,6 +20,7 @@ from payments_world import (
     CFO,
     KNOWN,
     OWNER,
+    READ,
     STRANGE,
     Account,
     PaymentsWorld,
@@ -57,15 +59,18 @@ def world(running):
     with sqlite3.connect(running.folder / "book.db") as db:
         db.execute("DELETE FROM accounts WHERE how='APPROVED'")
         db.execute("DELETE FROM passed")
+        db.execute("DELETE FROM stops")
         db.execute(
             "DELETE FROM vendors WHERE vendor_id NOT IN"
             " (SELECT vendor_id FROM accounts)"
         )
     with sqlite3.connect(running.folder / "desk/desk.db") as db:
         db.execute("DELETE FROM signatures")
+        db.execute("DELETE FROM stops")
     (running.folder / "findings.db").unlink(missing_ok=True)
-    for path in running.ready.iterdir():
-        path.unlink()
+    shutil.rmtree(running.ready)
+    running.ready.mkdir()
+    running.desk_here.switch.tell()
     running.tally.accounts = dict(KNOWN)
     return running
 
@@ -77,7 +82,7 @@ def put(world, *payments) -> str:
 
 
 def ready(world) -> list[bytes]:
-    return [path.read_bytes() for path in world.ready.iterdir()]
+    return [path.read_bytes() for path in world.ready.iterdir() if path.is_file()]
 
 
 def waiting(world):
@@ -360,6 +365,16 @@ def test_who_said_yes_can_still_say_no(world):
     assert world.answer(CFO, number, "DENY") == "REFUSED"
 
 
+def test_what_the_book_refused_is_not_called_done(world):
+    """The account belongs to another vendor since the question was put."""
+    number = asked(world, "100").intent.request_id
+    world.answer(CFO, number)
+    Book(world.folder / "book.db").accept("steel", "V-9", "Another", STRANGE, 1)
+    (result,) = world.carry_out()
+    assert result.reason == "target_answered:422"
+    assert world.approvals.question(number).state is QuestionState.UNKNOWN
+
+
 def test_an_amount_that_nobody_may_approve(world, capsys):
     file = put(world, ("Gupta Traders", STRANGE, "1000000001", "INV 1"))
     assert world.command("check", file) == 1
@@ -589,6 +604,205 @@ def test_one_firm_does_not_know_the_accounts_of_the_other(world):
         world.answer(ACCOUNTS, question.intent.request_id)
 
 
+# ---------------------------------------------------------------- stop everything
+
+
+def known_file(world) -> str:
+    return put(world, ("Gupta Traders", GUPTA, "5", "INV 1"))
+
+
+def aside(world) -> int:
+    folder = world.ready / "stopped"
+    return len(list(folder.iterdir())) if folder.exists() else 0
+
+
+def test_one_stops_everything_and_two_start_it_again(world, capsys):
+    file = known_file(world)
+    assert world.command("check", file) == 0 and len(ready(world)) == 1
+    before = asked(world, "300000").intent.request_id
+    world.answer(CFO, before)  # a yes that was not carried out yet
+
+    # The accounts head may approve little. To stop, that is enough.
+    world.stop(ACCOUNTS)
+    assert world.approvals.question(before).state is QuestionState.STOPPED
+    assert world.carry_out() == [] and allowed(world) == {}
+    capsys.readouterr()
+    assert world.command("check", known_file(world)) == 1
+    said = capsys.readouterr().out
+    assert "EVERYTHING IS STOPPED, by Meena Shah" in said
+    # What was ready is out of the way.
+    assert ready(world) == [] and aside(world) == 1 and "Put aside" in said
+    # A strange account is not asked about meanwhile. Neither is Tally.
+    assert world.command("check", pieces(world, "5")) == 1
+    world.tally.accounts["Gupta Traders"] = STRANGE
+    assert world.command("tally") == 1
+    assert waiting(world) == []
+
+    assert world.command("restart") == 1
+    (question,) = waiting(world)
+    number = question.intent.request_id
+    assert question.intent.evidence["stopped_by"] == "Meena Shah"
+    with pytest.raises(DeskError, match="somebody else"):
+        world.answer(ACCOUNTS, number)
+    assert world.answer(CFO, number) == "WAITING"
+    assert world.command("restart") == 1
+    assert world.command("check", known_file(world)) == 1
+    assert world.answer(OWNER, number) == "APPROVED"
+    assert world.command("restart", "--wait", "1") == 0
+    assert world.command("check", known_file(world)) == 0
+    assert len(ready(world)) == 1
+    # The yes from before the stop does not come back.
+    assert world.command("check", pieces(world, "300000")) == 1
+    (question,) = waiting(world)
+    assert question.intent.request_id != before
+
+
+def test_a_no_leaves_it_stopped(world):
+    world.stop(CFO)
+    world.command("restart")
+    (question,) = waiting(world)
+    world.answer(CFO, question.intent.request_id)
+    assert world.answer(OWNER, question.intent.request_id, "DENY") == "REFUSED"
+    begin = time.monotonic()
+    assert world.command("restart", "--wait", "1") == 1
+    assert time.monotonic() - begin < 30  # it does not wait for another answer
+    assert waiting(world) == []
+    assert world.command("restart", "--ask-again") == 1
+    assert len(waiting(world)) == 1
+    world.answer(OWNER, waiting(world)[0].intent.request_id, "DENY")
+    # That no was for this stop, and not for the next one.
+    world.stop(CFO)
+    assert world.command("restart") == 1
+    assert len(waiting(world)) == 1
+
+
+def test_a_second_stop_ends_the_votes_for_going_on(world):
+    world.stop(ACCOUNTS)
+    world.command("restart")
+    (first,) = waiting(world)
+    world.answer(CFO, first.intent.request_id)
+    world.answer(OWNER, first.intent.request_id)
+    world.stop(OWNER)  # he has seen something
+    assert world.carry_out() == []
+    assert world.command("restart") == 1
+    (second,) = waiting(world)
+    assert second.intent.arguments != first.intent.arguments
+    assert second.signed_by == ()
+
+
+def restart_intent(world, stop: str):
+    gateway = gateway_file.load(
+        json.loads((world.folder / "gateway.json").read_text("utf-8"))
+    )
+    intent = gateway.intent(
+        "payments.restart", f"taken-over-{stop[:4]}", arguments={"stop": stop}
+    )
+    return gateway.runtime.execute(intent, pytest.fail)
+
+
+def test_nobody_starts_it_again_without_the_two(world):
+    """A check that was taken over: it has the key of the agent, and one token."""
+    import urllib.error
+    import urllib.request
+
+    world.stop(ACCOUNTS)
+    with sqlite3.connect(world.folder / "book.db") as db:
+        ((stop,),) = db.execute("SELECT id FROM stops").fetchall()
+    for path, body in (
+        ("/v1/restart", {"stop": stop}),
+        ("/v1/stop", {"id": "0" * 64, "by": "x"}),
+    ):
+        request = urllib.request.Request(
+            f"https://localhost:{world.ports['book']}{path}",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {READ}"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(request, context=world.certificates.client(None))
+        assert refused.value.code == 401
+    assert restart_intent(world, stop).status.value == "REVIEW_REQUIRED"
+    assert restart_intent(world, "no number").status.value == "BLOCKED"
+    # Two who say yes to a stop of the past have not ended this one.
+    assert restart_intent(world, "f" * 64).status.value == "REVIEW_REQUIRED"
+    for who in (CFO, OWNER):
+        world.answer(who, "taken-over-ffff")
+    (result,) = world.carry_out()
+    assert (result.status.value, result.reason) == (
+        *("INDETERMINATE", "target_answered:422"),
+    )
+    assert world.approvals.question("taken-over-ffff").state is QuestionState.UNKNOWN
+    assert world.desk_here.switch.now().by == "Meena Shah"
+
+
+@pytest.mark.parametrize("moment", ["let_pass", "stopped"])
+def test_a_stop_in_the_middle_of_a_check(world, monkeypatch, moment):
+    """Before the book has counted the file, and after it."""
+    from cbrain.payments.book import BookClient
+
+    calls, method = [], getattr(BookClient, moment)
+
+    def late(self, *arguments):
+        calls.append(moment)
+        # `stopped` is asked before the file, and once more after it.
+        if len(calls) == {"let_pass": 1, "stopped": 2}[moment]:
+            world.stop(OWNER)
+        return method(self, *arguments)
+
+    monkeypatch.setattr(BookClient, moment, late)
+    assert world.command("check", known_file(world)) in (1, 2)
+    assert ready(world) == []
+    assert aside(world) == (moment == "stopped")
+
+
+def test_the_runner_puts_ready_files_aside(world, capsys):
+    from cbrain.payments.cli import load, run
+
+    config = load(world.payments_config)
+    assert world.command("check", known_file(world)) == 0
+    stop = threading.Event()
+    thread = threading.Thread(target=run, args=(config, stop))
+    thread.start()
+    try:
+        world.stop(OWNER)
+        for _ in range(100):
+            if aside(world):
+                break
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        thread.join(10)
+    assert ready(world) == [] and aside(world) == 1
+
+
+def test_the_runner_waits_for_a_book_that_is_away(world, monkeypatch, capsys):
+    from cbrain.payments.accounts import PaymentDataError
+    from cbrain.payments.book import BookClient
+    from cbrain.payments.cli import load, run
+
+    config, stop, tries = load(world.payments_config), threading.Event(), []
+
+    def away(self):
+        tries.append(1)
+        if len(tries) == 3:
+            stop.set()
+        raise PaymentDataError("the vendor book does not answer")
+
+    monkeypatch.setattr(BookClient, "stopped", away)
+    assert run(config, stop) == 0
+    assert capsys.readouterr().err.count("does not answer") == 1
+
+
+def test_observing_a_stop_stops_nothing_and_says_so(world, capsys):
+    world.write("observe.json", world.payments_config | {"mode": "observe"})
+    world.stop(OWNER)
+    (world.ready / "somebody-elses.csv").write_text("x")
+    observe = str(world.folder / "observe.json")
+    assert main(["check", observe, known_file(world)]) == 0
+    assert len(ready(world)) == 1 and aside(world) == 0
+    said = capsys.readouterr().out
+    assert "EVERYTHING IS STOPPED" in said and "Nothing was." in said
+
+
 # ---------------------------------------------------------------- the first weeks
 
 
@@ -709,7 +923,7 @@ def change(folder, work) -> None:
     work(document)
     path.write_text(json.dumps(document), encoding="utf-8")
     # A careful forger: the register fits the changed papers.
-    text = register._register(document["papers"])
+    text = register._register(document)
     (folder / "register.csv").write_text(text, encoding="utf-8-sig")
 
 

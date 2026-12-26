@@ -31,6 +31,7 @@ CONFIRM_SECONDS = 24 * 60 * 60
 GRANT_DAYS = 365
 APPROVAL_SECONDS = 5 * 60
 ROOT, DESK = "owner-root", "approval-desk"
+STOP_SPEC = "cbrain-desk-stop/0.1"
 _NOT_STATED = "sha256:" + "0" * 64  # a field of the format that says nothing here
 
 _SCHEMA = """
@@ -56,6 +57,13 @@ CREATE TABLE IF NOT EXISTS signatures (
     answered_at REAL NOT NULL,
     presentation TEXT NOT NULL,
     approval TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stops (
+    id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    at REAL NOT NULL,
+    paper TEXT NOT NULL,
+    told INTEGER NOT NULL
 );
 """
 
@@ -469,6 +477,40 @@ class People:
             for row in rows
         ]
 
+    # ----------------------------------------------------------- stop everything
+
+    def keep_stop(self, person: Person, paper: Mapping[str, Any]) -> str:
+        """The signed paper that stops everything. Its digest is its name."""
+        stop_id = digest_of(paper).removeprefix("sha256:")
+        with self._change() as db:
+            db.execute(
+                "INSERT INTO stops VALUES (?,?,?,?,0)",
+                (stop_id, person.key_id, self.clock(), json.dumps(paper)),
+            )
+        return stop_id
+
+    def stops_to_tell(self) -> list[tuple[str, str, float]]:
+        """Which stops the vendor book has not confirmed: number, who, when."""
+        with self._change() as db:
+            rows = db.execute(
+                "SELECT id, name, at FROM stops JOIN phones USING (key_id)"
+                " WHERE told=0 ORDER BY at"
+            ).fetchall()
+        return [(row["id"], row["name"], row["at"]) for row in rows]
+
+    def stop_told(self, stop_id: str) -> None:
+        with self._change() as db:
+            db.execute("UPDATE stops SET told=1 WHERE id=?", (stop_id,))
+
+    def stops(self, since: float, until: float) -> list[tuple[Person, float, Any]]:
+        with self._change() as db:
+            rows = db.execute(
+                "SELECT * FROM stops JOIN phones USING (key_id)"
+                " WHERE at>=? AND at<? ORDER BY at",
+                (since, until),
+            ).fetchall()
+        return [(_person(row), row["at"], json.loads(row["paper"])) for row in rows]
+
     # ---------------------------------------------------------------- the files
 
     def _admit(self, person: Person, root_key: Path) -> None:
@@ -620,6 +662,7 @@ def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
 
 
 __all__ = [
+    "STOP_SPEC",
     "DeskError",
     "Draft",
     "People",
