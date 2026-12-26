@@ -1,5 +1,10 @@
 {
   "gateway": "/etc/cbrain/gateway.json",
+  "company": "/etc/cbrain/company.json",
+  "firm": "steel",
+  "plant": "Rajkot",
+  "mode": "observe",
+  "findings": "/var/lib/cbrain/findings.db",
   "book": {
     "address": "https://vendor-book.internal.example:8460",
     "token_environment_variable": "VENDOR_BOOK_READ_TOKEN",

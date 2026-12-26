@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from cbrain.payments.accounts import Account, Claim, PaymentDataError, clean_name
 from cbrain.payments.check import Vendor, vendor_id_for
@@ -26,20 +27,25 @@ from cbrain.payments.check import Vendor, vendor_id_for
 MAX_BODY = 8 * 1024
 MAX_ANSWER = 64 * 1024 * 1024
 HEADER = ["vendor", "ifsc", "account"]
-_ACCEPT = {"vendor_id", "vendor_name", "ifsc", "account"}
+_TEXTS = {"firm", "vendor_id", "vendor_name", "ifsc", "account"}
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS vendors (
-        vendor_id TEXT PRIMARY KEY,
-        name TEXT NOT NULL
+        firm TEXT NOT NULL,
+        vendor_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (firm, vendor_id)
     )""",
     """CREATE TABLE IF NOT EXISTS accounts (
+        firm TEXT NOT NULL,
         ifsc TEXT NOT NULL,
         number TEXT NOT NULL,
-        vendor_id TEXT NOT NULL REFERENCES vendors,
+        vendor_id TEXT NOT NULL,
+        up_to_paise INTEGER,
         added_at REAL NOT NULL,
         how TEXT NOT NULL,
-        PRIMARY KEY (ifsc, number)
+        PRIMARY KEY (firm, ifsc, number),
+        FOREIGN KEY (firm, vendor_id) REFERENCES vendors
     )""",
 )
 
@@ -54,59 +60,76 @@ class Book:
             for statement in _SCHEMA:
                 db.execute(statement)
 
-    def vendors(self) -> list[Vendor]:
+    def vendors(self, firm: str) -> list[Vendor]:
         with self._change() as db:
             rows = db.execute(
-                "SELECT vendor_id, name, ifsc, number FROM vendors"
-                " JOIN accounts USING (vendor_id) ORDER BY vendor_id, added_at"
+                "SELECT vendor_id, name, ifsc, number, up_to_paise FROM vendors"
+                " JOIN accounts USING (firm, vendor_id) WHERE firm=?"
+                " ORDER BY vendor_id, added_at",
+                (firm,),
             ).fetchall()
-        found: dict[str, tuple[str, list[Account]]] = {}
-        for vendor_id, name, ifsc, number in rows:
-            found.setdefault(vendor_id, (name, []))[1].append(Account(ifsc, number))
-        return [Vendor(k, name, tuple(a)) for k, (name, a) in found.items()]
+        found: dict[str, tuple[str, dict[Account, int | None]]] = {}
+        for vendor_id, name, ifsc, number, up_to in rows:
+            found.setdefault(vendor_id, (name, {}))[1][Account(ifsc, number)] = up_to
+        return [_vendor(key, name, known) for key, (name, known) in found.items()]
 
-    def learn(self, claims: Iterable[Claim]) -> int:
-        """The first entries, that a person has looked through. Only into an empty
-        book: from then on the owner signs for each account."""
+    def learn(self, firm: str, claims: Iterable[Claim]) -> int:
+        """The first entries of a firm, that a person has looked through. Only once:
+        from then on the owner signs for each account. They hold for any amount."""
         with self._change() as db:
-            if db.execute("SELECT 1 FROM vendors").fetchone():
-                raise PaymentDataError("the book has vendors already")
+            if db.execute("SELECT 1 FROM vendors WHERE firm=?", (firm,)).fetchone():
+                raise PaymentDataError(f"the book has vendors of {firm} already")
             # Two names on one account is common. The first one keeps it.
             first = {claim.account: claim for claim in reversed(list(claims))}
             for account, claim in first.items():
                 vendor_id = vendor_id_for(claim.name)
-                self._add(db, vendor_id, claim.name, account, "LEARNED")
+                self._add(db, firm, vendor_id, claim.name, account, None, "LEARNED")
             if not first:
                 raise PaymentDataError("there is no account to learn")
         return len(first)
 
-    def accept(self, vendor_id: str, name: str, account: Account) -> bool:
-        """What the owner has signed. False if it stands here already."""
+    def accept(
+        self, firm: str, vendor_id: str, name: str, account: Account, up_to: int
+    ) -> bool:
+        """What the owner has signed: this account, for payments up to this much.
+        False if the book allows it already."""
         with self._change() as db:
-            return self._add(db, vendor_id, name, account, "APPROVED")
+            return self._add(db, firm, vendor_id, name, account, up_to, "APPROVED")
 
     def _add(
         self,
         db: sqlite3.Connection,
+        firm: str,
         vendor_id: str,
         name: str,
         account: Account,
+        up_to: int | None,
         how: str,
     ) -> bool:
-        place = (account.ifsc, account.number)
+        place = (firm, account.ifsc, account.number)
         row = db.execute(
-            "SELECT vendor_id FROM accounts WHERE ifsc=? AND number=?", place
+            "SELECT vendor_id, up_to_paise FROM accounts"
+            " WHERE firm=? AND ifsc=? AND number=?",
+            place,
         ).fetchone()
         if row is not None:
             if row[0] != vendor_id:
                 raise PaymentDataError(f"{account} is the account of another vendor")
-            return False
+            if row[1] is None or (up_to is not None and up_to <= row[1]):
+                return False  # it never gets smaller by asking
+            db.execute(
+                "UPDATE accounts SET up_to_paise=?, added_at=?, how=?"
+                " WHERE firm=? AND ifsc=? AND number=?",
+                (up_to, self._clock(), how, *place),
+            )
+            return True
         db.execute(
-            "INSERT INTO vendors VALUES (?,?) ON CONFLICT DO NOTHING", (vendor_id, name)
+            "INSERT INTO vendors VALUES (?,?,?) ON CONFLICT DO NOTHING",
+            (firm, vendor_id, name),
         )
         db.execute(
-            "INSERT INTO accounts VALUES (?,?,?,?,?)",
-            (*place, vendor_id, self._clock(), how),
+            "INSERT INTO accounts VALUES (?,?,?,?,?,?,?)",
+            (*place, vendor_id, up_to, self._clock(), how),
         )
         return True
 
@@ -141,7 +164,8 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
     async def vendors(request: Request) -> Response:
         if not allowed(request, read_token):
             return JSONResponse({"error": "token"}, status_code=401)
-        return JSONResponse({"vendors": [as_json(v) for v in book.vendors()]})
+        firm = request.query_params.get("firm", "")
+        return JSONResponse({"vendors": [as_json(v) for v in book.vendors(firm)]})
 
     async def accept(request: Request) -> Response:
         if not allowed(request, write_token):
@@ -153,14 +177,19 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
                 return JSONResponse({"error": "too much"}, status_code=413)
         try:
             body = json.loads(raw)
-            if not isinstance(body, dict) or set(body) != _ACCEPT:
-                raise PaymentDataError(f"it needs exactly {', '.join(sorted(_ACCEPT))}")
-            if not all(isinstance(value, str) for value in body.values()):
-                raise PaymentDataError("every value is text")
+            if not isinstance(body, dict) or set(body) != {*_TEXTS, "up_to_paise"}:
+                raise PaymentDataError("these are not the fields of an account")
+            if not all(isinstance(body[name], str) and body[name] for name in _TEXTS):
+                raise PaymentDataError("the names and numbers are text")
+            up_to = body["up_to_paise"]
+            if type(up_to) is not int or up_to < 1:
+                raise PaymentDataError("up_to_paise is a whole number")
             added = book.accept(
+                body["firm"],
                 body["vendor_id"],
                 clean_name(body["vendor_name"]),
                 Account.read(body["ifsc"], body["account"]),
+                up_to,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
@@ -177,10 +206,13 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
 class BookReader:
     """The check's side of it."""
 
-    def __init__(self, address: str, *, token: str, ca_file: str | None = None) -> None:
+    def __init__(
+        self, address: str, *, firm: str, token: str, ca_file: str | None = None
+    ) -> None:
         if not address.startswith("https://"):
             raise ValueError("the book's address must be https")
-        self._url, self._token = f"{address.rstrip('/')}/v1/vendors", token
+        self._firm, self._token = firm, token
+        self._url = f"{address.rstrip('/')}/v1/vendors?firm={quote(firm, safe='')}"
         self._tls = ssl.create_default_context(cafile=ca_file)
 
     def vendors(self) -> list[Vendor]:
@@ -200,22 +232,36 @@ class BookReader:
                 f"the vendor book does not answer: {type(exc).__name__}"
             ) from exc
         if not found:
-            raise PaymentDataError("the vendor book is empty. Let it learn first")
+            raise PaymentDataError(
+                f"the vendor book is empty for {self._firm}. Let it learn first"
+            )
         return found
 
 
 def as_json(vendor: Vendor) -> dict[str, Any]:
-    accounts = [{"ifsc": a.ifsc, "account": a.number} for a in vendor.accounts]
     return {
         "vendor_id": vendor.vendor_id,
         "vendor_name": vendor.name,
-        "accounts": accounts,
+        "accounts": [
+            {"ifsc": a.ifsc, "account": a.number, "up_to_paise": vendor.limits.get(a)}
+            for a in vendor.accounts
+        ],
     }
 
 
 def from_json(value: Mapping[str, Any]) -> Vendor:
-    accounts = tuple(Account.read(a["ifsc"], a["account"]) for a in value["accounts"])
-    return Vendor(value["vendor_id"], clean_name(value["vendor_name"]), accounts)
+    known: dict[Account, int | None] = {}
+    for item in value["accounts"]:
+        up_to = item["up_to_paise"]
+        if up_to is not None and (type(up_to) is not int or up_to < 1):
+            raise PaymentDataError("up_to_paise is not a whole number")
+        known[Account.read(item["ifsc"], item["account"])] = up_to
+    return _vendor(value["vendor_id"], clean_name(value["vendor_name"]), known)
+
+
+def _vendor(vendor_id: str, name: str, known: Mapping[Account, int | None]) -> Vendor:
+    limits = {account: limit for account, limit in known.items() if limit is not None}
+    return Vendor(vendor_id, name, tuple(known), limits)
 
 
 def write_list(claims: Iterable[Claim]) -> str:

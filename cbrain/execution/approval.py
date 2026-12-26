@@ -5,8 +5,9 @@ down here, and nothing happens. The person signs it somewhere else, with a key t
 never comes here. When the signed approval is in, the same action is executed again,
 and PrivateVault says whether the approval is good. Nothing in this module does.
 
-An action gets one approval and runs at most once with it. When it is not known
-whether it ran, it is never asked for, and never run, again.
+Some actions need more than one person. Then the question waits until enough have
+signed. An action runs at most once. When it is not known whether it ran, it is never
+asked for, and never run, again.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import hashlib
 import json
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -52,6 +53,8 @@ class Question:
     state: QuestionState
     asked_at: float
     expires_at: float
+    signed_by: tuple[str, ...] = ()
+    decision_id: str | None = None
 
 
 class Approvals(Protocol):
@@ -84,9 +87,11 @@ CREATE TABLE IF NOT EXISTS approval_questions (
     state TEXT NOT NULL,
     approval TEXT,
     asked_at REAL NOT NULL,
-    expires_at REAL NOT NULL
+    expires_at REAL NOT NULL,
+    decision_id TEXT
 )
 """
+_COLUMNS = "SELECT name FROM pragma_table_info('approval_questions')"
 _APPROVAL_FIELDS = {"request", "artifact", "approver_authority_receipt"}
 _ANSWERS = {"APPROVE": QuestionState.APPROVED, "DENY": QuestionState.REFUSED}
 _AFTER = {
@@ -116,6 +121,9 @@ class SqliteApprovals:
         self._path.touch(mode=0o600)
         with self._change() as db:
             db.execute(_SCHEMA)
+            columns = {row["name"] for row in db.execute(_COLUMNS)}
+            if "decision_id" not in columns:  # a file from before there was one
+                db.execute("ALTER TABLE approval_questions ADD COLUMN decision_id TEXT")
 
     # ------------------------------------------------------- for the gateway
 
@@ -136,8 +144,8 @@ class SqliteApprovals:
                 "UPDATE approval_questions SET state=? WHERE request_id=?",
                 (QuestionState.RUNNING.value, action.request_id),
             )
-            approval: Mapping[str, Any] = json.loads(row["approval"])
-            return approval
+            signed = _signed(row)
+            return signed[0] if len(signed) == 1 else {"approvals": signed}
 
     def ask(
         self,
@@ -150,7 +158,7 @@ class SqliteApprovals:
             row = self._row(db, action.request_id)
             if row is None:
                 db.execute(
-                    "INSERT INTO approval_questions VALUES (?,?,?,?,?,?,NULL,?,?)",
+                    "INSERT INTO approval_questions VALUES (?,?,?,?,?,?,NULL,?,?,NULL)",
                     (
                         action.request_id,
                         _digest(binding),
@@ -167,7 +175,7 @@ class SqliteApprovals:
             if row["state"] == QuestionState.RUNNING:
                 # PrivateVault did not take the approval. Its reason says why.
                 db.execute(
-                    "UPDATE approval_questions SET state=?, reason=?,"
+                    "UPDATE approval_questions SET state=?, reason=?, approval=NULL,"
                     " asked_at=?, expires_at=? WHERE request_id=?",
                     (
                         QuestionState.WAITING.value,
@@ -188,9 +196,14 @@ class SqliteApprovals:
             row = self._row(db, action.request_id)
             if row is not None and row["state"] == QuestionState.RUNNING:
                 db.execute(
-                    "UPDATE approval_questions SET state=?, reason=?"
+                    "UPDATE approval_questions SET state=?, reason=?, decision_id=?"
                     " WHERE request_id=?",
-                    (after.value, result.reason, action.request_id),
+                    (
+                        after.value,
+                        result.reason,
+                        result.decision_id,
+                        action.request_id,
+                    ),
                 )
 
     # -------------------------------------------------------- for the person
@@ -211,14 +224,24 @@ class SqliteApprovals:
             raise ApprovalError("there is no such question")
         return _question(row)
 
-    def answer(self, request_id: str, approval: Mapping[str, Any]) -> QuestionState:
+    def answer(
+        self,
+        request_id: str,
+        approval: Mapping[str, Any],
+        *,
+        enough: Callable[[Sequence[str]], bool] = lambda principals: True,
+    ) -> QuestionState:
         """Put in what the person signed. This checks that it answers this question.
         Whether a yes is really theirs is for PrivateVault to say. A no is taken as
-        it is: it can only stop the action."""
+        it is: it can only stop the action, whoever has said yes before.
+
+        `enough` looks at all who have said yes. Until it is true the question waits.
+        """
         try:
             request, artifact = approval["request"], approval["artifact"]
             signed, action = request["request_id"], request["action"]
             state = _ANSWERS[artifact["decision"]]
+            person = str(artifact["approver_principal"])
         except (KeyError, TypeError) as exc:
             raise ApprovalError("this is not a signed approval") from exc
         if set(approval) != _APPROVAL_FIELDS:
@@ -231,9 +254,15 @@ class SqliteApprovals:
                 raise ApprovalError(f"the question is {row['state']}")
             if signed != request_id or action != json.loads(row["execution_action"]):
                 raise ApprovalError("this was signed for another action")
+            before = _signed(row)
+            people = [*_people(before), person]
+            if state is QuestionState.APPROVED and len(set(people)) != len(people):
+                raise ApprovalError("this person has signed already")
+            if state is QuestionState.APPROVED and not enough(people):
+                state = QuestionState.WAITING
             db.execute(
                 "UPDATE approval_questions SET state=?, approval=? WHERE request_id=?",
-                (state.value, json.dumps(approval), request_id),
+                (state.value, json.dumps([*before, approval]), request_id),
             )
         return state
 
@@ -330,7 +359,18 @@ def _question(row: sqlite3.Row) -> Question:
         state=QuestionState(row["state"]),
         asked_at=row["asked_at"],
         expires_at=row["expires_at"],
+        signed_by=tuple(_people(_signed(row))),
+        decision_id=row["decision_id"],
     )
+
+
+def _signed(row: sqlite3.Row) -> list[dict[str, Any]]:
+    stored = json.loads(row["approval"] or "[]")
+    return stored if isinstance(stored, list) else [stored]
+
+
+def _people(signed: Sequence[Mapping[str, Any]]) -> list[str]:
+    return [str(approval["artifact"]["approver_principal"]) for approval in signed]
 
 
 __all__ = [

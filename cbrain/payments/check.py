@@ -7,8 +7,8 @@ whatever name stands beside it, and every other account stops the payment.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from enum import StrEnum
 
@@ -20,12 +20,15 @@ class Vendor:
     vendor_id: str
     name: str
     accounts: tuple[Account, ...]
+    # The most that one payment may be, in paise. Not here: any amount.
+    limits: Mapping[Account, int] = field(default_factory=dict)
 
 
 class Finding(StrEnum):
     KNOWN = "KNOWN"
     CHANGED = "CHANGED"  # we know the vendor, not this account
     NEW = "NEW"  # nobody of this name was ever paid
+    ABOVE = "ABOVE"  # the account is known, for smaller payments
     TWICE = "TWICE"  # the same payment stands in the file twice
 
 
@@ -76,6 +79,9 @@ def _look(
 ) -> Result:
     known = owner.get(claim.account)
     if known is not None:
+        limit = known.limits.get(claim.account)
+        if limit is not None and claim.paise is not None and claim.paise > limit:
+            return Result(claim, Finding.ABOVE, known)
         other = same_name(known.name) != same_name(claim.name)
         return Result(claim, Finding.KNOWN, known, Hint.OTHER_NAME if other else None)
     same = named.get(same_name(claim.name), [])

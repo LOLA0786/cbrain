@@ -16,30 +16,5 @@
   },
   "approvals": "/var/lib/cbrain/approvals.db",
   "question_minutes": 720,
-  "routes": {
-    "payments.vendor.accept_account": {
-      "destination": "vendor-book",
-      "operation": "POST /v1/accounts",
-      "credential_audience": "vendor-book",
-      "peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000",
-      "parameters": [
-        "vendor_id",
-        "vendor_name",
-        "ifsc",
-        "account"
-      ]
-    },
-    "payments.vendor.accept_vendor": {
-      "destination": "vendor-book",
-      "operation": "POST /v1/accounts",
-      "credential_audience": "vendor-book",
-      "peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000",
-      "parameters": [
-        "vendor_id",
-        "vendor_name",
-        "ifsc",
-        "account"
-      ]
-    }
-  }
+  "routes": "/etc/cbrain/privatevault/routes.json"
 }

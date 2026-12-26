@@ -102,7 +102,10 @@ main
 - `cbrain-payments` compares a net banking file, or the vendors in Tally, with
   the accounts that the owner knows ([`docs/payment-check.md`](docs/payment-check.md))
 - Each bank's layout is written down. An unknown one is refused, not guessed
-- A new account needs the owner's signature on the phone
+- A new account needs a signature on the phone: whose, and how many, depends on
+  the firm and the amount, and PrivateVault enforces it
+- It can only observe at first, and counts how often it asked for nothing
+- `cbrain-desk export` writes a register for the auditor, with the signed papers
 
 ### Exact-Byte Dispatch Contract
 
@@ -449,11 +452,11 @@ cbrain/
 │   └── sidecar.py
 ├── payments/
 │   ├── layouts.py / accounts.py / check.py
-│   ├── tally.py / book.py / ask.py
+│   ├── tally.py / book.py / ask.py / company.py / findings.py
 │   └── cli.py / book_cli.py
 ├── desk/
 │   ├── app.py / cli.py / notify.py
-│   ├── people.py / wording.py
+│   ├── people.py / wording.py / rules.py / register.py
 │   └── static/
 ├── execution/
 │   ├── gateway.py

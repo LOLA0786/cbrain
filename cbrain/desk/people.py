@@ -46,10 +46,12 @@ CREATE TABLE IF NOT EXISTS phones (
     principal TEXT NOT NULL,
     name TEXT NOT NULL,
     seen_at REAL NOT NULL,
-    confirmed INTEGER NOT NULL
+    confirmed INTEGER NOT NULL,
+    device TEXT NOT NULL,
+    removed_at REAL
 );
-CREATE TABLE IF NOT EXISTS answers (
-    request_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS signatures (
+    request_id TEXT NOT NULL,
     key_id TEXT NOT NULL,
     answered_at REAL NOT NULL,
     presentation TEXT NOT NULL,
@@ -73,6 +75,18 @@ class Person:
     public_key: str
     principal: str
     name: str
+    device: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    """One answer of one person, as it was kept."""
+
+    request_id: str
+    person: Person
+    answered_at: float
+    presentation: Mapping[str, Any]
+    approval: Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +181,11 @@ class People:
             )
         return code
 
-    def enrol(self, code: str, public_key: str) -> str:
+    def enrol(self, code: str, public_key: str, device: str = "") -> str:
         """The phone brings its public key. It counts for nothing until the office
-        has confirmed the number that this returns and the phone shows."""
-        raw = _public_bytes(public_key)
+        has confirmed the number that this returns and the phone shows. `device` is
+        what the phone says it is."""
+        key_id = key_id_of(public_key)
         with self._change() as db:
             db.execute("DELETE FROM invites WHERE expires_at<=?", (self.clock(),))
             row = db.execute(
@@ -179,14 +194,19 @@ class People:
             ).fetchone()
             if row is None:
                 raise DeskError("this link was used already, or is too old", "old_link")
+            if db.execute(
+                "SELECT 1 FROM phones WHERE key_id=? AND confirmed=1", (key_id,)
+            ).fetchone():
+                raise DeskError("this key was added before")
             db.execute(
-                "INSERT OR REPLACE INTO phones VALUES (?,?,?,?,?,0)",
+                "INSERT OR REPLACE INTO phones VALUES (?,?,?,?,?,0,?,NULL)",
                 (
-                    _key_id(raw),
+                    key_id,
                     public_key,
                     row["principal"],
                     row["name"],
                     self.clock(),
+                    "".join(filter(str.isprintable, device))[:80],
                 ),
             )
         return number_of(public_key)
@@ -222,7 +242,15 @@ class People:
         }
         with self._change() as db:
             db.execute("DELETE FROM invites WHERE principal=?", (principal,))
-            db.execute("DELETE FROM phones WHERE principal=?", (principal,))
+            db.execute(
+                "DELETE FROM phones WHERE principal=? AND confirmed=0", (principal,)
+            )
+            # Kept: what this phone signed before has to stay provable.
+            db.execute(
+                "UPDATE phones SET removed_at=?"
+                " WHERE principal=? AND removed_at IS NULL",
+                (self.clock(), principal),
+            )
         bundle["keys"] = [k for k in bundle["keys"] if k["key_id"] not in gone]
         self._write_bundle(bundle)
         kept = {k: g for k, g in self._grants().items() if k not in gone}
@@ -248,8 +276,18 @@ class People:
 
     def people(self) -> list[tuple[Person, bool]]:
         with self._change() as db:
-            rows = db.execute("SELECT * FROM phones ORDER BY seen_at").fetchall()
+            rows = db.execute(
+                "SELECT * FROM phones WHERE removed_at IS NULL ORDER BY seen_at"
+            ).fetchall()
         return [(_person(row), bool(row["confirmed"])) for row in rows]
+
+    def name_of(self, principal: str) -> str:
+        with self._change() as db:
+            row = db.execute(
+                "SELECT name FROM phones WHERE principal=? ORDER BY seen_at DESC",
+                (principal,),
+            ).fetchone()
+        return principal if row is None else str(row["name"])
 
     # -------------------------------------------------------------- an approval
 
@@ -262,15 +300,18 @@ class People:
         presentation: Mapping[str, Any],
         evidence: Mapping[str, Any],
         decision: str,
+        good_until: float | None = None,
     ) -> Draft:
         """Everything of the approval but the signature. The person's phone checks it
-        against what it showed, and signs."""
+        against what it showed, and signs. It is good for five minutes, or until
+        `good_until` where another person has to sign too."""
         grant = self._grants().get(person.key_id)
         if grant is None:
             raise DeskError("this phone may not approve", "not_allowed")
         authority, approval = self._authority, self._approval
         now = datetime.fromtimestamp(self.clock(), UTC).replace(microsecond=0)
-        until = _stamp(now + timedelta(seconds=APPROVAL_SECONDS))
+        end = max(self.clock() + APPROVAL_SECONDS, good_until or 0.0)
+        until = _stamp(datetime.fromtimestamp(end, UTC))
         common = {
             "canonicalization": authority.CANONICALIZATION,
             "organisation_id": self.organisation_id,
@@ -377,7 +418,7 @@ class People:
         approval holds the digest of the first."""
         with self._change() as db:
             db.execute(
-                "INSERT OR REPLACE INTO answers VALUES (?,?,?,?,?)",
+                "INSERT INTO signatures VALUES (?,?,?,?,?)",
                 (
                     request_id,
                     person.key_id,
@@ -390,11 +431,43 @@ class People:
     def answered(self, person: Person, since: float) -> list[tuple[str, Any]]:
         with self._change() as db:
             rows = db.execute(
-                "SELECT request_id, presentation FROM answers WHERE key_id=?"
+                "SELECT request_id, presentation FROM signatures WHERE key_id=?"
                 " AND answered_at>? ORDER BY answered_at DESC LIMIT 20",
                 (person.key_id, since),
             ).fetchall()
         return [(row["request_id"], json.loads(row["presentation"])) for row in rows]
+
+    def everyone(self) -> dict[str, Any]:
+        """The bundle, with the phones that were removed as well: what they signed
+        before has to stay provable."""
+        bundle = self.bundle()
+        here = {key["key_id"] for key in bundle["keys"]}
+        with self._change() as db:
+            rows = db.execute(
+                "SELECT * FROM phones WHERE confirmed=1 ORDER BY seen_at"
+            ).fetchall()
+        bundle["keys"] += [
+            _entry(_person(row)) for row in rows if row["key_id"] not in here
+        ]
+        return bundle
+
+    def signatures(self, since: float, until: float) -> list[Signature]:
+        with self._change() as db:
+            rows = db.execute(
+                "SELECT * FROM signatures JOIN phones USING (key_id)"
+                " WHERE answered_at>=? AND answered_at<? ORDER BY answered_at",
+                (since, until),
+            ).fetchall()
+        return [
+            Signature(
+                request_id=row["request_id"],
+                person=_person(row),
+                answered_at=row["answered_at"],
+                presentation=json.loads(row["presentation"]),
+                approval=json.loads(row["approval"]),
+            )
+            for row in rows
+        ]
 
     # ---------------------------------------------------------------- the files
 
@@ -434,15 +507,7 @@ class People:
         _write_json(
             self.folder / "grants.json", self._grants() | {person.key_id: grant}
         )
-        bundle["keys"].append(
-            {
-                "key_id": person.key_id,
-                "principal": person.principal,
-                "algorithm": "ed25519",
-                "public_key": person.public_key,
-                "usages": ["approval_signer", "subject"],
-            }
-        )
+        bundle["keys"].append(_entry(person))
         self._write_bundle(bundle)
 
     def _write_bundle(self, bundle: dict[str, Any]) -> None:
@@ -493,12 +558,31 @@ def _public_bytes(public_key: str) -> bytes:
     return raw
 
 
-def _key_id(raw: bytes) -> str:
-    return f"phone-{hashlib.sha256(raw).hexdigest()[:16]}"
+def fingerprint(public_key: str) -> str:
+    """Long enough that nobody can make another key with the same one."""
+    digest = hashlib.sha256(_public_bytes(public_key)).hexdigest()[:40]
+    return " ".join(digest[i : i + 4] for i in range(0, 40, 4))
+
+
+def key_id_of(public_key: str) -> str:
+    digest = hashlib.sha256(_public_bytes(public_key)).hexdigest()
+    return f"phone-{digest[:32]}"
+
+
+def _entry(person: Person) -> dict[str, Any]:
+    return {
+        "key_id": person.key_id,
+        "principal": person.principal,
+        "algorithm": "ed25519",
+        "public_key": person.public_key,
+        "usages": ["approval_signer", "subject"],
+    }
 
 
 def _person(row: sqlite3.Row) -> Person:
-    return Person(row["key_id"], row["public_key"], row["principal"], row["name"])
+    return Person(
+        row["key_id"], row["public_key"], row["principal"], row["name"], row["device"]
+    )
 
 
 def _sha256(text: str) -> str:
@@ -535,4 +619,14 @@ def _write(path: Path, content: bytes, mode: int = 0o600) -> None:
         raise
 
 
-__all__ = ["DeskError", "Draft", "People", "Person", "digest_of", "number_of"]
+__all__ = [
+    "DeskError",
+    "Draft",
+    "People",
+    "Person",
+    "Signature",
+    "digest_of",
+    "fingerprint",
+    "key_id_of",
+    "number_of",
+]

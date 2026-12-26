@@ -103,7 +103,7 @@ class DeskWorld(World):
             "approvals": str(folder / "approvals.db"),
             "wording": str(ROOT / "deploy/wording.example.json"),
         }
-        del example["notify"]
+        del example["notify"], example["approval_policy"]
         self.desk_config.write_text(json.dumps(example), encoding="utf-8")
         assert desk_command(["init", str(self.desk_config)]) == 0
         super().__init__(

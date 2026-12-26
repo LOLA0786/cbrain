@@ -46,11 +46,18 @@ link.
   it, whether the words mention it or not.
 - `notify` posts "a question waits" and the link to one address, such as a Telegram bot.
   It says nothing of the question.
+- `approval_policy` is the file that PrivateVault has as `PV_APPROVAL_POLICY_FILE`. With
+  it each person sees only what they may approve, and an action that needs two waits for
+  the second. PrivateVault decides in the end. Without it one yes of anybody is enough.
+- `main` in the wording names the few values that stand on the screen at once. Everything
+  that gets signed is one tap further.
+- `cbrain-desk export` and `verify` are for the auditor; see `docs/payment-check.md`.
 - A lost phone: `cbrain-desk remove`. The desk refuses it at once, PrivateVault after
   its next start.
 
 The program that holds the gateway calls `run_approved(runtime, approvals)` every second
-or so. An approval is good for five minutes.
+or so. An approval is good for five minutes. Where two have to sign, the first
+signature is good until the question ends.
 
 ## Try it
 
@@ -66,5 +73,4 @@ accounts.
   or a page of theirs could keep the key the next time a finger is on the sensor. Run
   it on a machine of its own, away from the agents.
 - What "the agent saw" is the agent's word. The page says so.
-- One yes is enough. PrivateVault's rule of two approvers is not offered here.
 - One desk process. A restart ends the logins.

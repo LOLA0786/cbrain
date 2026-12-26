@@ -7,18 +7,17 @@ Everything runs on this computer. The vendors, the file and Tally are made up.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import webbrowser
+from datetime import date
 from pathlib import Path
 
-from desk_world import OWNER, DeskWorld
-from payments_world import KNOWN, STRANGE, Account, PaymentsWorld, payment_file
+from desk_world import OWNER, desk_command
+from office_world import Office
+from payments_world import KNOWN, STRANGE, Account, payment_file
 from phone_demo import PORT, ask_number, say
-
-
-class Office(DeskWorld, PaymentsWorld):
-    pass
 
 
 def main() -> int:
@@ -63,7 +62,16 @@ def main() -> int:
                 "ABCD0001111", "777700001111"
             )
             office.command("tally")
-            say(f"6. Ab khud: {changed} ko TextEdit mein badlein aur save karein.")
+            say("6. CA ke liye register, aur uski jaanch:")
+            today = date.today().isoformat()
+            folder = files / "ca-register"
+            shutil.rmtree(folder, ignore_errors=True)
+            desk = str(office.desk_config)
+            desk_command(["export", desk, str(folder), "--from", today, "--to", today])
+            desk_command(["verify", str(folder)])
+            say("7. Hafte ki report:")
+            office.command("report")
+            say(f"8. Ab khud: {changed} ko TextEdit mein badlein aur save karein.")
             while input("   Phir Enter dabayein (band karne ke liye q): ") != "q":
                 office.command("check", str(changed), "--wait", "2")
     return 0

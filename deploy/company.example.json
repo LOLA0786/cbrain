@@ -1,0 +1,94 @@
+{
+  "organisation_id": "company.example",
+  "agent_id": "payment-rakshak",
+  "firms": {
+    "steel": {
+      "name": "Sharma Steel Pvt Ltd",
+      "plants": [
+        "Rajkot",
+        "Pune"
+      ]
+    },
+    "exports": {
+      "name": "Sharma Exports LLP",
+      "steps": [
+        {
+          "up_to_rupees": 2500000,
+          "approvals": 1,
+          "roles": [
+            "cfo",
+            "promoter"
+          ]
+        },
+        {
+          "up_to_rupees": 1000000000,
+          "approvals": 2,
+          "roles": [
+            "cfo",
+            "promoter"
+          ],
+          "require": {
+            "promoter": 1
+          }
+        }
+      ]
+    }
+  },
+  "people": {
+    "accounts@company.example": {
+      "name": "Meena Shah",
+      "roles": {
+        "steel": [
+          "accounts-head"
+        ]
+      }
+    },
+    "cfo@company.example": {
+      "name": "Ravi Iyer",
+      "roles": {
+        "*": [
+          "cfo"
+        ]
+      }
+    },
+    "owner@company.example": {
+      "name": "Mr Sharma",
+      "roles": {
+        "*": [
+          "promoter"
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "up_to_rupees": 500000,
+      "approvals": 1,
+      "roles": [
+        "accounts-head",
+        "cfo",
+        "promoter"
+      ]
+    },
+    {
+      "up_to_rupees": 5000000,
+      "approvals": 1,
+      "roles": [
+        "cfo",
+        "promoter"
+      ]
+    },
+    {
+      "up_to_rupees": 1000000000,
+      "approvals": 2,
+      "roles": [
+        "cfo",
+        "promoter"
+      ],
+      "require": {
+        "promoter": 1
+      }
+    }
+  ],
+  "vendor_book_peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}
