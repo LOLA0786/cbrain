@@ -53,6 +53,7 @@ from cbrain.execution import (
     PrivateVaultExecutionGateway,
     WitnessIdentity,
 )
+from cbrain.execution.approval import Approvals
 from cbrain.execution.authorize_client import (
     AuthorizationRefused,
     EvidenceDigests,
@@ -108,6 +109,7 @@ def intent(
     *,
     request_id: str = "req-po-001",
     agent_id: str = BUYER,
+    arguments: dict[str, Any] = ARGUMENTS,
 ) -> ActionIntent:
     return ActionIntent.capture(
         request_id=request_id,
@@ -117,7 +119,7 @@ def intent(
         tool_name=capability,
         capability=capability,
         timestamp=datetime.now(UTC).timestamp(),
-        arguments=dict(ARGUMENTS),
+        arguments=dict(arguments),
     )
 
 
@@ -180,6 +182,7 @@ class Harness:
         self,
         store: MemoryConsumptionStore,
         calls: list[Any],
+        approvals: Approvals | None = None,
     ) -> PrivateVaultExecutionGateway:
         keyring = self.server.keyring
         verifier = PrivateVaultAgentDNAVerifier(
@@ -219,6 +222,7 @@ class Harness:
             transport=transport,
             clock=now_rfc3339,
             witness_id_factory=lambda action: f"witness-{action.request_id}",
+            approvals=approvals,
         )
 
     def raw_authorize(self, body: dict[str, Any]) -> Any:

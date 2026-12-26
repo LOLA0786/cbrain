@@ -18,8 +18,9 @@ carried through issuance and dispatch; nothing is re-planned after the decision.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from cbrain.adapters.privatevault import (
     DecisionBinding,
@@ -40,6 +41,9 @@ from cbrain.execution.transport import (
     HandlerNotInvoked,
 )
 from cbrain.ports import ToolHandler
+
+if TYPE_CHECKING:
+    from cbrain.execution.approval import Approvals
 
 
 class ExecutionGatewayError(RuntimeError):
@@ -65,6 +69,7 @@ class DecisionClient(Protocol):
         action: ActionIntent,
         *,
         binding: DecisionBinding,
+        approval: Mapping[str, Any] | None = None,
     ) -> PrivateVaultDecision:
         """Return the authoritative PrivateVault decision sealed to `binding`."""
 
@@ -117,6 +122,7 @@ class PrivateVaultExecutionGateway:
         transport: DispatchTransport,
         clock: Callable[[], str],
         witness_id_factory: Callable[[ActionIntent], str],
+        approvals: Approvals | None = None,
     ) -> None:
         self._decision_client = decision_client
         self._planner = planner
@@ -126,6 +132,7 @@ class PrivateVaultExecutionGateway:
         self._transport = transport
         self._clock = clock
         self._witness_id_factory = witness_id_factory
+        self._approvals = approvals
         self.independent_execution = transport.identity.independent
 
     def decide_and_execute(
@@ -133,8 +140,6 @@ class PrivateVaultExecutionGateway:
         action: ActionIntent,
         handler: ToolHandler,
     ) -> GovernedExecution:
-        handler_entered = False
-
         # Plan before deciding. PrivateVault seals the digests of exactly this
         # action and dispatch into the decision record; a permit can only be
         # minted later for the same plan. An intent that cannot be planned
@@ -152,10 +157,39 @@ class PrivateVaultExecutionGateway:
                 f"dispatch_planning_failed:{type(exc).__name__}",
             )
 
+        if self._approvals is None:
+            return self._execute(action, handler, planned, decision_binding, None)
+
+        try:
+            approval = self._approvals.take(action, decision_binding)
+        except Exception as exc:
+            return _control_failure(
+                action,
+                f"approval_unavailable:{type(exc).__name__}",
+            )
+        result = self._execute(action, handler, planned, decision_binding, approval)
+        if approval is not None:
+            # If this fails, the approval stays handed out and is not used again.
+            with suppress(Exception):
+                self._approvals.settle(action, result)
+        return result
+
+    def _execute(
+        self,
+        action: ActionIntent,
+        handler: ToolHandler,
+        planned: PlannedDispatch,
+        decision_binding: DecisionBinding,
+        approval: Mapping[str, Any] | None,
+    ) -> GovernedExecution:
+        handler_entered = False
+        signed = {} if approval is None else {"approval": approval}
+
         try:
             decision = self._decision_client.decide(
                 action,
                 binding=decision_binding,
+                **signed,
             )
         except Exception as exc:
             return _control_failure(
@@ -173,6 +207,15 @@ class PrivateVaultExecutionGateway:
             )
 
         if decision.verdict is PrivateVaultVerdict.REQUIRE_APPROVAL:
+            if self._approvals is not None:
+                try:
+                    self._approvals.ask(action, decision_binding, decision)
+                except Exception as exc:
+                    return _control_failure(
+                        action,
+                        f"approval_not_asked:{type(exc).__name__}",
+                        decision_id=_decision_id(decision),
+                    )
             return GovernedExecution(
                 status=ExecutionStatus.REVIEW_REQUIRED,
                 request_id=action.request_id,

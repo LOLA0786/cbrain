@@ -41,13 +41,16 @@ from cbrain.execution.security_events import (
 
 _SHA256_PREFIXED = re.compile(r"sha256:[0-9a-f]{64}")
 
-_ECHOED_DIGEST_FIELDS = (
-    "decision_receipt_digest",
+_EVIDENCE_FIELDS = (
     "authority_receipt_digest",
-    "approval_artifact_digest",
     "state_snapshot_digest",
     "policy_bundle_digest",
     "obligations_digest",
+)
+_ECHOED_DIGEST_FIELDS = (
+    "decision_receipt_digest",
+    "approval_artifact_digest",
+    *_EVIDENCE_FIELDS,
 )
 
 
@@ -63,49 +66,52 @@ class EvidenceDigests:
     digests, seals them into the permit and its mint-binding digest, and
     echoes them back; it does not resolve them against a stored artifact.
     They therefore must come from deployment configuration that names real
-    evidence, never be generated here. `decision_receipt_digest` is not a
-    member: it is derived from the sealed decision record and the server
-    refuses any other value.
+    evidence, never be generated here. `decision_receipt_digest` and
+    `approval_artifact_digest` are not members: they come from the sealed
+    decision record and the server refuses any other value.
     """
 
     authority_receipt_digest: str
     state_snapshot_digest: str
     policy_bundle_digest: str
     obligations_digest: str
-    approval_artifact_digest: str | None = None
 
     def __post_init__(self) -> None:
-        for name in (
-            "authority_receipt_digest",
-            "state_snapshot_digest",
-            "policy_bundle_digest",
-            "obligations_digest",
-        ):
+        for name in _EVIDENCE_FIELDS:
             _require_digest(getattr(self, name), name)
-
-        if self.approval_artifact_digest is not None:
-            _require_digest(self.approval_artifact_digest, "approval_artifact_digest")
 
 
 class PrivateVaultAuthorizationClient:
-    """Calls `/v1/authorize` and verifies the permit answers this request."""
+    """Calls `/v1/authorize` and verifies the permit answers this request.
+
+    Without `evidence_digests` PrivateVault fills in the ones it sealed with
+    the decision. That is the only way its secure profile accepts. With them
+    the permit carries what the caller asserts.
+
+    `presenter_identity_digest` names the TLS client key that will bring the
+    permit to the sidecar, so nobody else can use it.
+    """
 
     def __init__(
         self,
         transport: JsonTransport,
         *,
         organisation_id: str,
-        evidence_digests: EvidenceDigests,
+        evidence_digests: EvidenceDigests | None = None,
+        presenter_identity_digest: str | None = None,
         path: str = "/v1/authorize",
         security_event_provider: SecurityEventEvidenceProvider | None = None,
         require_security_events: bool = False,
     ) -> None:
         if not isinstance(organisation_id, str) or not organisation_id.strip():
             raise ValueError("organisation_id must be non-empty text")
+        if presenter_identity_digest is not None:
+            _require_digest(presenter_identity_digest, "presenter_identity_digest")
 
         self._transport = transport
         self._organisation_id = organisation_id
         self._digests = evidence_digests
+        self._presenter = presenter_identity_digest
         self._path = path
         self._security_event_provider = security_event_provider
         self._require_security_events = require_security_events
@@ -134,12 +140,13 @@ class PrivateVaultAuthorizationClient:
             "expected_wire_bytes_length": len(prepared.wire_bytes),
             "expected_peer_identity_digest": _digest(prepared.peer_identity_bytes),
             "decision_receipt_digest": decision_receipt_digest,
-            "authority_receipt_digest": self._digests.authority_receipt_digest,
-            "approval_artifact_digest": self._digests.approval_artifact_digest,
-            "state_snapshot_digest": self._digests.state_snapshot_digest,
-            "policy_bundle_digest": self._digests.policy_bundle_digest,
-            "obligations_digest": self._digests.obligations_digest,
+            "approval_artifact_digest": _sealed_approval(decision),
         }
+        if self._digests is not None:
+            for name in _EVIDENCE_FIELDS:
+                body[name] = getattr(self._digests, name)
+        if self._presenter is not None:
+            body["presenter_identity_digest"] = self._presenter
         events = self._security_events(
             action=action,
             decision=decision,
@@ -167,18 +174,15 @@ class PrivateVaultAuthorizationClient:
 
         self._verify_binding(authorization, action, planned, body)
 
+        # `_verify_binding` compared the ones that were sent. The others are
+        # PrivateVault's own, under its signature.
         return IssuedAuthorization(
             authorization=_snapshot(authorization),
             trust_bundle=_snapshot(trust_bundle),
             binding_digests={
-                "decision_receipt_digest": decision_receipt_digest,
-                "authority_receipt_digest": self._digests.authority_receipt_digest,
-                "approval_artifact_digest": self._digests.approval_artifact_digest,
-                "state_snapshot_digest": self._digests.state_snapshot_digest,
-                "policy_bundle_digest": self._digests.policy_bundle_digest,
-                "obligations_digest": self._digests.obligations_digest,
-                "at_time": at_time,
-            },
+                name: authorization[name] for name in _ECHOED_DIGEST_FIELDS
+            }
+            | {"at_time": at_time},
         )
 
     def _verify_binding(
@@ -213,6 +217,12 @@ class PrivateVaultAuthorizationClient:
 
         for field in _ECHOED_DIGEST_FIELDS:
             issued = authorization.get(field)
+            if field not in sent:
+                if not isinstance(issued, str) or not _SHA256_PREFIXED.fullmatch(
+                    issued
+                ):
+                    raise AuthorizationRefused(f"authorization {field} is not sealed")
+                continue
             expected = sent[field]
             if expected is None:
                 if issued is not None:
@@ -224,6 +234,9 @@ class PrivateVaultAuthorizationClient:
                 raise AuthorizationRefused(
                     f"authorization {field} does not match the request"
                 )
+
+        if authorization.get("expected_presenter_identity_digest") != self._presenter:
+            raise AuthorizationRefused("authorization names a different presenter")
 
         if authorization.get("expected_wire_bytes_length") != len(
             planned.prepared.wire_bytes
@@ -315,6 +328,17 @@ def _sealed_allow_reference(
         raise AuthorizationRefused("sealed record answers a different request")
 
     return decision_id, record_hash
+
+
+def _sealed_approval(decision: PrivateVaultDecision) -> str | None:
+    """The person's approval that this ALLOW rests on, as PrivateVault sealed it."""
+    record = decision.record
+    if record.get("triggered_by") != "approval":
+        return None
+    digest = record.get("approval_ref")
+    if not isinstance(digest, str) or _SHA256_PREFIXED.fullmatch(digest) is None:
+        raise AuthorizationRefused("the approved decision does not name its approval")
+    return digest
 
 
 def _require_wire_matches_action(planned: PlannedDispatch) -> None:

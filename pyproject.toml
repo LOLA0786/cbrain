@@ -15,6 +15,7 @@ cbrain-hermes = "cbrain.hermes_launcher:main"
 cbrain-insights = "cbrain.agent.insights_cli:main"
 cbrain-knowledge = "cbrain.knowledge_cli:main"
 cbrain-spki = "cbrain.execution.spki_cli:main"
+cbrain-sidecar = "cbrain.deploy.sidecar:main"
 cbrain-computer-worker = "cbrain.computer_use.cli:main"
 
 [project.optional-dependencies]
@@ -29,9 +30,13 @@ frameworks = [
     "autogen-agentchat>=0.7.5",
     "autogen-core>=0.7.5",
     "autogen-ext[openai]>=0.7.5",
-    "crewai>=1.15.9",
     "langchain>=1.3.14",
     "langchain-openai>=1.4.1",
+]
+# CrewAI asks for mcp 1.x and PrivateVault for mcp 2.x. One environment cannot
+# hold both, so CrewAI is not part of "frameworks".
+crewai = [
+    "crewai>=1.15.9",
 ]
 privatevault = [
     "privatevault-agent-dna",
@@ -71,3 +76,6 @@ exclude = "(^cbrain/dashboard)"
 
 [tool.uv.sources]
 privatevault-agent-dna = { path = "../privatevault-agent-dna", editable = true }
+
+[tool.uv]
+conflicts = [[{ extra = "crewai" }, { extra = "privatevault" }]]

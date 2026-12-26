@@ -289,6 +289,21 @@ def test_peer_identity_mismatch_refuses_before_claim_or_send():
     assert closer.calls == 0
 
 
+@pytest.mark.parametrize("presenter", [None, "sha256:" + "f" * 64])
+def test_a_permit_brought_by_somebody_else_is_refused(presenter):
+    """It names a TLS key. The one that brought it is another, or unknown."""
+    transport, claimant, channel, credentials, _, rpc = make_transport()
+    dispatch_through(transport)
+    stolen = json.loads(json.dumps(rpc.payloads[0]))
+    stolen["authorization"]["expected_presenter_identity_digest"] = ONE
+
+    response = rpc.service.handle(stolen, presenter=presenter)
+
+    assert (response["status"], response["phase"]) == ("REFUSED", "PRE_DISPATCH")
+    assert claimant.calls == channel.send_calls == len(credentials.audiences) == 1
+    assert rpc.service.handle(stolen, presenter=ONE)["status"] == "EXECUTED"
+
+
 def test_consumed_authorization_refuses_before_send():
     claimant = Claimant()
     claimant.fail = True

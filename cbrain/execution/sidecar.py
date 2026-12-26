@@ -17,6 +17,7 @@ import json
 import os
 import re
 import ssl
+import sys
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -28,7 +29,11 @@ from urllib.parse import urlsplit
 from cbrain.adapters.privatevault_execution import ExecutionAuthorizationBinding
 from cbrain.dispatch import PreparedDispatch
 from cbrain.execution.gateway import ClosureWriter
-from cbrain.execution.tls import PeerIdentityError, peer_identity_from_der_certificate
+from cbrain.execution.tls import (
+    PeerIdentityError,
+    peer_identity_from_der_certificate,
+    subject_public_key_info_der,
+)
 from cbrain.execution.transport import (
     DispatchResult,
     DispatchTransportError,
@@ -201,7 +206,13 @@ class SidecarDispatchService:
         self._pinned_trust_bundle = dict(pinned_trust_bundle)
         self._pinned_trust_digest = _trust_bundle_digest(self._pinned_trust_bundle)
 
-    def handle(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    def handle(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        presenter: str | None = None,
+    ) -> Mapping[str, Any]:
+        """`presenter` is the TLS key that brought this request, as observed."""
         request_id = _possible_request_id(payload)
         try:
             envelope = _decode_request(payload)
@@ -215,7 +226,7 @@ class SidecarDispatchService:
             }
 
         try:
-            result = self._dispatch(envelope)
+            result = self._dispatch(envelope, presenter)
         except _SidecarDispatchFailure as exc:
             return {
                 "schema": SIDECAR_RESPONSE_SCHEMA,
@@ -240,7 +251,9 @@ class SidecarDispatchService:
                 "reason": f"response_unavailable:{type(exc).__name__}",
             }
 
-    def _dispatch(self, envelope: _SidecarEnvelope) -> DispatchResult:
+    def _dispatch(
+        self, envelope: _SidecarEnvelope, presenter: str | None
+    ) -> DispatchResult:
         prepared = envelope.binding.prepared_dispatch
         dispatch = prepared.dispatch
         channel: TargetChannel | None = None
@@ -257,6 +270,12 @@ class SidecarDispatchService:
                     raise SidecarError(
                         "request trust_bundle does not match the deployment pin"
                     )
+
+                # A permit can name who may bring it. Whether its signature
+                # holds is checked below, before anything is sent.
+                named = envelope.authorization.get("expected_presenter_identity_digest")
+                if named is not None and named != presenter:
+                    raise SidecarError("the permit is for another presenter")
 
                 wire_content_type = _safe_header_value(
                     _required_text(dispatch, "wire_content_type"),
@@ -489,6 +508,8 @@ class HTTPSRoute:
             raise ValueError("route port is invalid")
         if not self.operations or any(not item.strip() for item in self.operations):
             raise ValueError("route operations must be non-empty")
+        for operation in self.operations:
+            _parse_operation(operation)
         if not self.credential_audience.strip():
             raise ValueError("route credential audience must be non-empty")
 
@@ -644,7 +665,9 @@ def bind_sidecar_server(
     ssl_context: ssl.SSLContext,
     allowed_client_principals: frozenset[str],
     max_request_bytes: int = 8 * 1024 * 1024,
+    connection_timeout_seconds: float = 10.0,
 ) -> ThreadingHTTPServer:
+    """`server_close` waits for the requests that are running."""
     if ssl_context.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("sidecar server must require a verified client certificate")
     allowed = frozenset(
@@ -654,6 +677,14 @@ def bind_sidecar_server(
         raise ValueError("sidecar server must allow-list client certificate principals")
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = connection_timeout_seconds
+
+        def setup(self) -> None:
+            # In this request's own thread. In the accept loop, one connection
+            # that says nothing would stop all the others.
+            super().setup()
+            self.connection.do_handshake()
+
         def do_POST(self) -> None:  # noqa: N802
             if not _client_principal_allowed(self.connection, allowed):
                 self.send_response(403)
@@ -674,7 +705,9 @@ def bind_sidecar_server(
                     return
                 body = self.rfile.read(length)
                 payload = _required_mapping(json.loads(body), "sidecar request")
-                response = service.handle(payload)
+                response = service.handle(
+                    payload, presenter=_presenter_digest(self.connection)
+                )
                 encoded = _canonical_json(response)
             except Exception:
                 self.send_error(400)
@@ -690,9 +723,31 @@ def bind_sidecar_server(
             # stdlib request logger print values derived from them.
             return
 
-    server = ThreadingHTTPServer((host, port), Handler)
-    server.socket = ssl_context.wrap_socket(server.socket, server_side=True)
+    server = _SidecarServer((host, port), Handler)
+    server.socket = ssl_context.wrap_socket(
+        server.socket, server_side=True, do_handshake_on_connect=False
+    )
     return server
+
+
+class _SidecarServer(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exception(), OSError):
+            super().handle_error(request, client_address)
+        # Else a client that left, was too slow or has no good certificate.
+
+
+def _presenter_digest(connection: object) -> str | None:
+    """SHA-256 of the client's public key, as PrivateVault's presenter bundle
+    writes it."""
+    getpeercert = getattr(connection, "getpeercert", None)
+    certificate = getpeercert(binary_form=True) if callable(getpeercert) else None
+    if not isinstance(certificate, bytes):
+        return None
+    spki = subject_public_key_info_der(certificate)
+    return f"sha256:{hashlib.sha256(spki).hexdigest()}"
 
 
 def _client_principal_allowed(

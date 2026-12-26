@@ -1,0 +1,35 @@
+{
+  "listen": { "host": "0.0.0.0", "port": 8443 },
+  "tls": {
+    "certificate": "/run/tls/sidecar.pem",
+    "key": "/run/tls/sidecar.key",
+    "client_ca": "/run/tls/ca.pem"
+  },
+  "clients": ["payment-rakshak"],
+  "trust_bundle": "/etc/cbrain/trust-bundle.json",
+  "witness": {
+    "component_id": "sidecar",
+    "key_id": "witness-signer-01",
+    "key": "/run/keys/witness.key"
+  },
+  "closure": {
+    "component_id": "sidecar-closure",
+    "key_id": "closure-signer-01",
+    "key": "/run/keys/closure.key"
+  },
+  "used_permits": "/var/lib/cbrain/used-permits.db",
+  "target_ca": "/run/tls/ca.pem",
+  "target_timeout_seconds": 10,
+  "targets": [
+    {
+      "destination": "accounts",
+      "host": "accounts.internal.example",
+      "port": 443,
+      "operations": ["POST /v1/vendors/hold"],
+      "credential": {
+        "audience": "accounts",
+        "environment_variable": "ACCOUNTS_TOKEN"
+      }
+    }
+  ]
+}

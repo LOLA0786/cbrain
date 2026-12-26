@@ -330,15 +330,6 @@ def test_evidence_digests_must_be_well_formed():
             obligations_digest=ZERO,
         )
 
-    with pytest.raises(ValueError, match="approval_artifact_digest"):
-        EvidenceDigests(
-            authority_receipt_digest=ONE,
-            state_snapshot_digest=ZERO,
-            policy_bundle_digest=ONE,
-            obligations_digest=ZERO,
-            approval_artifact_digest="sha256:short",
-        )
-
 
 def test_organisation_id_is_required():
     with pytest.raises(ValueError, match="organisation_id"):

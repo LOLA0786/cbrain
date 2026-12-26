@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import socket
 import ssl
 import threading
 from datetime import UTC, datetime, timedelta
@@ -197,6 +198,42 @@ def test_unknown_client_certificate_is_403_with_empty_body(tmp_path: Path) -> No
         server.server_close()
     assert response.status == 403
     assert body == b""
+
+
+def test_a_silent_connection_does_not_stop_the_others(tmp_path: Path) -> None:
+    server_cert, server_key = _certificate(tmp_path, name="sidecar-server", server=True)
+    client_cert, client_key = _certificate(tmp_path, name="sidecar-client")
+    server = bind_sidecar_server(
+        service=_UnusedService(),
+        host="127.0.0.1",
+        port=0,
+        ssl_context=_server_context(server_cert, server_key, client_cert),
+        allowed_client_principals=frozenset({"sidecar-client"}),
+        connection_timeout_seconds=1.0,
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = int(server.server_address[1])
+    try:
+        # No certificate is needed for this: it never begins the handshake.
+        with socket.create_connection(("127.0.0.1", port)) as silent:
+            connection = http.client.HTTPSConnection(
+                "127.0.0.1",
+                port,
+                timeout=5,
+                context=_mtls_client_context(
+                    server_ca=server_cert,
+                    client_cert=client_cert,
+                    client_key=client_key,
+                ),
+            )
+            connection.request("POST", "/elsewhere", body=b"{}")
+            assert connection.getresponse().status == 404
+            connection.close()
+            silent.settimeout(5)
+            assert silent.recv(1) == b""  # and it is dropped after a while
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 class _UnusedService:

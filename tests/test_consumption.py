@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from cbrain.consumption import (
     AuthorizationUse,
     DatabaseConnection,
     PostgresAuthorizationConsumptionStore,
+    SqliteAuthorizationConsumptionStore,
 )
 
 ZERO = "sha256:" + ("0" * 64)
@@ -248,3 +250,53 @@ def test_migration_enforces_atomic_uniqueness() -> None:
     assert "PRIMARY KEY" in migration
     assert "UNIQUE (authorization_digest)" in migration
     assert "TIMESTAMPTZ NOT NULL" in migration
+
+
+# ------------------------------------------------------------------- one file
+
+
+def used(permit: str = "eauth-1", digest: str = ZERO) -> AuthorizationUse:
+    return AuthorizationUse("org", permit, digest, "request-1", "2026-07-31T12:00:00Z")
+
+
+def test_the_file_outlives_the_sidecar_and_only_its_owner_reads_it(tmp_path) -> None:
+    path = tmp_path / "used.db"
+    store = SqliteAuthorizationConsumptionStore(path)
+    assert not store.is_consumed(used())
+    assert store.claim_once(used())
+
+    again = SqliteAuthorizationConsumptionStore(path)
+    assert again.is_consumed(used())
+    assert not again.claim_once(used())
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_neither_the_permit_nor_its_digest_is_taken_twice(tmp_path) -> None:
+    store = SqliteAuthorizationConsumptionStore(tmp_path / "used.db")
+    other = "sha256:" + "1" * 64
+    assert store.claim_once(used())
+    for half in (used("eauth-2", ZERO), used("eauth-1", other)):
+        assert store.is_consumed(half)
+        assert not store.claim_once(half)
+    assert store.claim_once(used("eauth-2", other))
+
+
+def test_only_one_of_many_at_once_gets_the_permit(tmp_path) -> None:
+    path = tmp_path / "used.db"
+    SqliteAuthorizationConsumptionStore(path)
+
+    def claim(_: int) -> bool:
+        return SqliteAuthorizationConsumptionStore(path).claim_once(used())
+
+    with ThreadPoolExecutor(16) as pool:
+        assert sum(pool.map(claim, range(64))) == 1
+
+
+def test_a_file_that_cannot_be_used_stops_it(tmp_path) -> None:
+    path = tmp_path / "used.db"
+    store = SqliteAuthorizationConsumptionStore(path)
+    path.write_bytes(b"not a database" * 100)
+    with pytest.raises(AuthorizationConsumptionError):
+        store.is_consumed(used())
+    with pytest.raises(AuthorizationConsumptionError):
+        store.claim_once(used())

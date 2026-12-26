@@ -433,12 +433,17 @@ class PrivateVaultDecisionClient:
         action: ActionIntent,
         *,
         binding: DecisionBinding | None = None,
+        approval: Mapping[str, Any] | None = None,
     ) -> PrivateVaultDecision:
+        """`approval` is what a person signed for this action. PrivateVault says
+        whether it is good; an approval it does not take changes nothing."""
         payload = (
             action.privatevault_decide_payload()
             if binding is None
             else binding.decide_payload(action)
         )
+        if approval is not None:
+            payload["approval"] = dict(approval)
         response = self._transport.post_json("/v1/decide", payload)
 
         raw_verdict = _required_text(

@@ -8,9 +8,10 @@ It normalizes tool calls from agent frameworks, sends consequential actions to P
 > decision and evidence adapters, atomic authorization consumption, exact-byte
 > gateway, independent sidecar transport, executable CRM/ledger targets, and
 > credential-safe five-provider model routing and deterministic evaluation
-> harness are implemented. Production still requires
-> the sidecar composition root, container isolation, and network policy that
-> makes the sidecar the agent's only egress route.
+> harness are implemented. The sidecar runs as a program of its own
+> ([`docs/run-the-sidecar.md`](docs/run-the-sidecar.md)). Production still
+> requires container isolation, and network policy that makes the sidecar the
+> agent's only egress route.
 
 ## Architecture
 
@@ -83,6 +84,15 @@ main
 - Uses PrivateVault’s real `X-API-Key` authentication
 - Requires a full-scope key
 - PrivateVault validates key scope and registry identity server-side
+
+### A Person's Approval
+
+- When PrivateVault says that a person must approve, the exact action is stored
+  as a question (`cbrain/execution/approval.py`) and nothing runs
+- The person signs that action elsewhere. The key never comes to CBrain
+- PrivateVault checks the signature, who signed, the arguments and the time, and
+  takes each approval once. CBrain decides none of this
+- An action whose outcome is unknown is not asked for or run again
 
 ### Exact-Byte Dispatch Contract
 
@@ -328,7 +338,7 @@ Exact upstream identities are stored in [`upstreams.lock.json`](upstreams.lock.j
 | --- | --- | --- |
 | Hermes Agent | `NousResearch/hermes-agent` | `f3cda0ceb18d8ba7465a6d223098ef0e56c8fee1` |
 | GBrain | `garrytan/gbrain` | `c6dc0adf26a2d20df1147d2ec87c8922ca86d410` |
-| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `65673769d4c7cd2de980f5f5c335ac09141b7434` |
+| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `b65b33d764c4876bb795002ae760ad946cee4da5` |
 
 Upstream changes require review and conformance testing before these pins are updated.
 
@@ -379,7 +389,11 @@ Optional dependency groups:
 ```bash
 uv sync --extra frameworks
 uv sync --extra privatevault
+uv sync --extra crewai
 ```
+
+CrewAI has a group of its own. It asks for `mcp` 1.x and PrivateVault for `mcp`
+2.x, so the two cannot be installed in one environment.
 
 Do not install the heavy framework group in Google Cloud Shell. Build it through the remote container pipeline.
 
@@ -417,12 +431,17 @@ cbrain/
 │   ├── privatevault_http.py
 │   ├── privatevault_claim.py
 │   ├── privatevault_execution.py
+│   ├── privatevault_closure.py
 │   └── privatevault_consumption.py
+├── deploy/
+│   ├── config.py
+│   └── sidecar.py
 ├── execution/
 │   ├── gateway.py
 │   ├── planner.py
 │   ├── authorize_client.py
 │   ├── transport.py
+│   ├── approval.py
 │   ├── sidecar.py
 │   ├── tls.py
 │   └── spki_cli.py
@@ -486,7 +505,7 @@ AGENTS.md
 
 ## Remaining Work
 
-1. Add the sidecar composition root and production configuration schema
+1. Let the person who approves read and sign the question on a phone
 2. Build separate agent, control-plane, sidecar, CRM simulator, and ledger
    simulator containers
 3. Enforce network policy so the agent can reach only PrivateVault and the
