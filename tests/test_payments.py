@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -266,6 +268,59 @@ def test_the_same_payment_twice_stops():
     assert [r.finding for r in results] == ["KNOWN", "KNOWN", "TWICE"]
 
 
+LIMITED = Vendor("V-1", "Gupta Traders", (GUPTA, OTHER), {OTHER: 500})
+
+
+@pytest.mark.parametrize(
+    ("amounts", "before", "finding"),
+    [
+        ((500,), 0, "KNOWN"),
+        ((501,), 0, "ABOVE"),
+        ((200, 200, 100), 0, "KNOWN"),
+        ((200, 200, 101), 0, "ABOVE"),
+        ((100,), 400, "KNOWN"),
+        ((101,), 400, "ABOVE"),
+        ((1,) * 110, 391, "ABOVE"),
+    ],
+)
+def test_small_pieces_count_as_the_whole(amounts, before, finding):
+    vendor = replace(LIMITED, passed={OTHER: before})
+    pieces = [claim("Gupta Traders", OTHER, n, f"I{i}") for i, n in enumerate(amounts)]
+    results = check([*pieces, claim("Gupta Traders", GUPTA, 10**9)], [vendor])
+    assert [r.finding for r in results] == [finding] * len(amounts) + ["KNOWN"]
+    first = results[0]
+    assert (first.here, first.count) == (sum(amounts), len(amounts))
+    assert first.due == sum(amounts) + before
+
+
+def test_pieces_for_several_unknown_accounts_are_weighed_together():
+    strange = [Account("WXYZ0009999", f"99999999{n}") for n in range(3)]
+    results = check(
+        [
+            claim("Gupta Traders", strange[0], 100, "1"),
+            claim("Gupta Traders", strange[0], 100, "2"),
+            claim("Gupta Traders", strange[0], 100, "2"),  # twice, and not counted
+            claim("Newcomer", strange[1], 7),
+            claim("Gupta Traders", OTHER, 501),
+            claim("Gupta Traders", GUPTA, 10**9),  # known for any amount
+            claim("Verma Steel", Account(GUPTA.ifsc, "001234567"), 3),
+            claim("Somebody", strange[2], None),
+        ],
+        [LIMITED, Vendor("V-2", "Verma Steel", (Account(GUPTA.ifsc, "1234567"),))],
+    )
+    assert [r.finding.value for r in results] == [
+        *("CHANGED", "CHANGED", "TWICE", "NEW", "ABOVE", "KNOWN", "CHANGED", "NEW")
+    ]
+    assert results[0].here == results[1].here == 200
+    assert {(r.file_due, r.file_accounts) for r in results if r.file_due} == {(708, 3)}
+    # A broken number is for the file, and not for a person.
+    assert [r.asks for r in results] == [True, True, False, True, True] + [
+        False,
+        False,
+        True,
+    ]
+
+
 def test_two_vendors_of_one_name_are_not_mixed_up():
     third = Vendor("V-3", "GUPTA TRADERS", (Account("AAAA0000000", "999999999"),))
     twins = [*VENDORS, third]
@@ -484,6 +539,81 @@ def test_an_account_stays_with_its_vendor_and_its_firm(book):
     assert book.vendors("exports") == []
 
 
+class Clock:
+    now = 1_800_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture()
+def limited(tmp_path):
+    """OTHER may have 500 in 30 days, and GUPTA any amount."""
+    book = Book(tmp_path / "limited.db", clock=Clock())
+    book.learn("steel", [claim("Gupta Traders", GUPTA)])
+    vendor_id = vendor_id_for("Gupta Traders")
+    book.accept("steel", vendor_id, "Gupta Traders", OTHER, 500)
+    return book
+
+
+def went(book: Book, file: str = "") -> int:
+    return book.vendors("steel", file)[0].passed.get(OTHER, 0)
+
+
+def test_the_book_counts_each_file_once(limited):
+    limited.let_pass("steel", "a", {OTHER: 300, GUPTA: 10**9}, observe=False)
+    limited.let_pass("steel", "a", {OTHER: 300, GUPTA: 10**9}, observe=False)
+    # The unlimited account is not reported: nothing depends on it.
+    assert limited.vendors("steel")[0].passed == {OTHER: 300}
+    assert went(limited, "a") == 0  # a file does not stand in its own way
+    with pytest.raises(PaymentDataError, match="used up meanwhile"):
+        limited.let_pass("steel", "b", {OTHER: 201}, observe=False)
+    assert went(limited) == 300
+    limited.let_pass("steel", "b", {OTHER: 200}, observe=False)
+    assert went(limited) == 500 and went(limited, "a") == 200
+
+
+def test_the_book_lets_no_unknown_account_pass(limited):
+    stranger = Account("WXYZ0009999", "999999999")
+    with pytest.raises(PaymentDataError, match="not in the book"):
+        limited.let_pass("steel", "a", {OTHER: 1, stranger: 1}, observe=False)
+    with pytest.raises(PaymentDataError, match="not in the book"):
+        limited.let_pass("exports", "a", {OTHER: 1}, observe=False)
+    assert went(limited) == 0
+    # Observing, the money goes whatever the book thinks. So it is counted.
+    limited.let_pass("steel", "a", {OTHER: 9999, stranger: 1}, observe=True)
+    assert went(limited) == 9999
+
+
+def test_a_limit_is_for_thirty_days_whichever_they_are(limited):
+    day = 86400
+    limited.let_pass("steel", "a", {OTHER: 300}, observe=False)
+    limited._clock.now += 20 * day
+    limited.let_pass("steel", "b", {OTHER: 200}, observe=False)
+    limited._clock.now += 10 * day - 1
+    assert went(limited) == 500
+    limited._clock.now += 1
+    assert went(limited) == 200
+    # The first file once more, a month later: it counts from now.
+    limited.let_pass("steel", "a", {OTHER: 300}, observe=False)
+    limited._clock.now += 29 * day
+    assert went(limited) == 300
+
+
+def test_many_files_at_once_do_not_get_past_the_limit(limited):
+    refused = []
+
+    def one(number: int) -> None:
+        try:
+            limited.let_pass("steel", f"file {number}", {OTHER: 33}, observe=False)
+        except PaymentDataError:
+            refused.append(number)
+
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(one, range(110)))
+    assert went(limited) == 15 * 33 and len(refused) == 95
+
+
 def test_a_known_account_has_its_limit():
     vendor = Vendor("V-1", "Gupta Traders", (GUPTA, OTHER), {OTHER: 500})
     found = [
@@ -537,6 +667,37 @@ def test_the_two_tokens_open_two_doors(book):
     ):
         answer = call("POST", "/v1/accounts", write_token, json=wrong)
         assert answer.status_code == 422, wrong
+    file = {
+        "firm": "steel",
+        "file": "a" * 64,
+        "observe": False,
+        "sums": [{"ifsc": GUPTA.ifsc, "account": GUPTA.number, "paise": 7}],
+    }
+    for token in ("", write_token):
+        assert call("POST", "/v1/passed", token, json=file).status_code == 401
+    assert call("POST", "/v1/passed", read_token, json=file).json() == {"passed": True}
+    (row,) = file["sums"]
+    for wrong in (
+        {},
+        [],
+        file | {"extra": 1},
+        file | {"file": "today.csv"},
+        file | {"firm": ""},
+        file | {"observe": 1},
+        file | {"sums": []},
+        file | {"sums": [row, row]},
+        file | {"sums": [row | {"paise": -7}]},
+        file | {"sums": [row | {"paise": 7.0}]},
+        file | {"sums": [row | {"paise": True}]},
+        file | {"sums": [row | {"account": "4.05E+08"}]},
+        file | {"sums": [{"paise": 1}]},
+        file | {"sums": 5},
+    ):
+        answer = call("POST", "/v1/passed", read_token, json=wrong)
+        assert answer.status_code == 422, wrong
+    unknown = file | {"sums": [row | {"account": "999999999"}]}
+    assert call("POST", "/v1/passed", read_token, json=unknown).status_code == 409
+
     big = "x" * 9000
     assert call("POST", "/v1/accounts", write_token, content=big).status_code == 413
     assert call("POST", "/v1/accounts", write_token, json=body).json() == {

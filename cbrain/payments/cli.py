@@ -34,10 +34,10 @@ from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees, visible
 from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
 from cbrain.payments import company as company_file
-from cbrain.payments.accounts import Claim, PaymentDataError
+from cbrain.payments.accounts import Account, Claim, PaymentDataError
 from cbrain.payments.ask import NotAsked, ask
-from cbrain.payments.book import BookReader, write_list
-from cbrain.payments.check import Finding, Hint, Result, check
+from cbrain.payments.book import BookClient, write_list
+from cbrain.payments.check import DAYS, Finding, Hint, Result, check
 from cbrain.payments.company import Company, Firm
 from cbrain.payments.findings import CLEAN, STOP, UNREADABLE, Findings
 from cbrain.payments.layouts import MAX_BYTES, Layouts, describe
@@ -65,7 +65,7 @@ class Config:
     plant: str
     observe: bool
     findings: Findings
-    book: BookReader
+    book: BookClient
     layouts: Layouts
     ready: Path
     tally: Tally | None
@@ -115,7 +115,7 @@ def load(raw: object) -> Config:
         plant=plant,
         observe=config["mode"] == "observe",
         findings=Findings(strict.path(config, "findings")),
-        book=BookReader(
+        book=BookClient(
             strict.text(book, "address"),
             firm=key,
             token=token,
@@ -147,7 +147,9 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
         raise
     total = sum(claim.paise or 0 for claim in claims)
     print(f"{path.name}: {len(claims)} payments, {rupees(total, '')}, layout {layout}")
-    seen = _compare(config, args, path.name, claims)
+    seen = _compare(config, args, path.name, claims, digest)
+    if config.observe or not seen.stopped:
+        config.book.let_pass(digest, _sums(claims), config.observe)
     _keep(config, path.name, digest, STOP if seen.stopped else CLEAN, seen)
     if seen.stopped:
         return _stop(config, "Do not upload this file.")
@@ -210,14 +212,25 @@ def _keep(
     )
 
 
+def _sums(claims: list[Claim]) -> dict[Account, int]:
+    sums: dict[Account, int] = {}
+    for claim in claims:
+        sums[claim.account] = sums.get(claim.account, 0) + (claim.paise or 0)
+    return sums
+
+
 def _compare(
-    config: Config, args: argparse.Namespace, source: str, claims: list[Claim]
+    config: Config,
+    args: argparse.Namespace,
+    source: str,
+    claims: list[Claim],
+    digest: str = "",
 ) -> _Seen:
     """Compare, and ask. With --wait, until everything has its answer."""
     until = time.monotonic() + args.wait * 60
     told, first = "", None
     while True:
-        results = check(claims, config.book.vendors())
+        results = check(claims, config.book.vendors(digest))
         report, numbers, open_questions = _report(config, results, source, args)
         if report != told:
             print(report, flush=True)
@@ -238,13 +251,19 @@ def _report(
     lines: list[str] = []
     numbers: list[str | None] = []
     waiting = False
+    told: dict[Account, str | None] = {}
     for result in results:
-        number = None
+        number, account = None, result.claim.account
+        if result.asks and account in told:
+            # One account, one question, in however many pieces it is to be paid.
+            lines += [_line(result), "      to the same account"]
+            numbers.append(told[account])
+            continue
         if result.stops or result.hint is not None:
             lines += _facts(result)
         if result.hint is Hint.ZEROS_LOST:
             lines.append("      Correct the file. Nobody is asked for this")
-        elif result.stops and result.finding is not Finding.TWICE:
+        elif result.asks:
             try:
                 number, state = ask(
                     config.gateway,
@@ -258,15 +277,21 @@ def _report(
                 lines.append(f"      {_ASKED[state]}")
             except NotAsked as exc:
                 lines.append(f"      NOBODY COULD BE ASKED: {exc}")
+            told[account] = number
         numbers.append(number)
     return "\n".join(lines), numbers, waiting
 
 
-def _facts(result: Result) -> list[str]:
-    claim, vendor = result.claim, result.vendor
+def _line(result: Result) -> str:
+    claim = result.claim
     amount = f", {rupees(claim.paise, '')}" if claim.paise is not None else ""
     where = f"{claim.where}: " if claim.where else ""
-    lines = [f"  {where}{visible(claim.name)}{amount}"]
+    return f"  {where}{visible(claim.name)}{amount}"
+
+
+def _facts(result: Result) -> list[str]:
+    claim, vendor = result.claim, result.vendor
+    lines = [_line(result)]
     if result.finding is Finding.TWICE:
         lines.append(f"      TWICE: the same payment is on {result.where}")
     elif result.finding is Finding.CHANGED and vendor:
@@ -275,11 +300,15 @@ def _facts(result: Result) -> list[str]:
         lines.append(f"                       now:   {claim.account}")
     elif result.finding is Finding.ABOVE and vendor:
         limit = rupees(vendor.limits[claim.account], "")
-        lines.append(
-            f"      ABOVE THE LIMIT: {claim.account} is approved up to {limit}"
-        )
+        lines.append(f"      ABOVE THE LIMIT: {claim.account} is approved")
+        lines.append(f"                       up to {limit} in {DAYS} days")
     elif result.finding is Finding.NEW:
         lines.append(f"      NEW, never paid before: {claim.account}")
+    if result.stops and result.count > 1:
+        total = rupees(result.here, "")
+        lines.append(f"      {result.count} payments to this account, {total} together")
+    if result.stops and result.before:
+        lines.append(f"      and {rupees(result.before, '')} went to it before")
     if result.hint is not None:
         name = visible(vendor.name) if vendor else ""
         lines.append(f"      {_HINTS[result.hint].format(vendor=name)}")

@@ -56,6 +56,7 @@ def world(running):
         db.execute("DELETE FROM approval_questions")
     with sqlite3.connect(running.folder / "book.db") as db:
         db.execute("DELETE FROM accounts WHERE how='APPROVED'")
+        db.execute("DELETE FROM passed")
         db.execute(
             "DELETE FROM vendors WHERE vendor_id NOT IN"
             " (SELECT vendor_id FROM accounts)"
@@ -369,11 +370,9 @@ def test_an_amount_that_nobody_may_approve(world, capsys):
 def test_a_yes_for_small_payments_is_not_one_for_large_ones(world, capsys):
     world.answer(ACCOUNTS, asked(world, "100000").intent.request_id)
     world.carry_out()
-    assert world.command("check", put(world, ("G", STRANGE, "500000", "INV 2"))) == 0
-
     question = asked(world, "500000.01")
     said = capsys.readouterr().out
-    assert "ABOVE THE LIMIT" in said and "approved up to ₹5,00,000" in said
+    assert "ABOVE THE LIMIT" in said and "up to ₹5,00,000 in 30 days" in said
     assert question.intent.capability == "payments.raise_limit.steel.step2"
     assert question.intent.evidence["until_now"] == "₹5,00,000"
     world.answer(CFO, question.intent.request_id)
@@ -382,6 +381,162 @@ def test_a_yes_for_small_payments_is_not_one_for_large_ones(world, capsys):
     # A smaller yes that comes later takes nothing away.
     file = put(world, ("Gupta Traders", STRANGE, "4000000", "INV 3"))
     assert world.command("check", file) == 0
+
+
+def pieces(world, *amounts: str, first: int = 1) -> str:
+    return put(
+        world,
+        *(
+            ("Gupta Traders", STRANGE, amount, f"INV {number}")
+            for number, amount in enumerate(amounts, first)
+        ),
+    )
+
+
+def test_a_large_payment_in_small_pieces_goes_to_the_same_people(world, capsys):
+    """12.5 lakh is for the CFO. So are three times 4.2."""
+    file = pieces(world, "420000", "420000", "410000")
+    assert world.command("check", file) == 1
+    said = capsys.readouterr().out
+    assert "3 payments to this account, ₹12,50,000 together" in said
+    assert said.count("the approver is asked") == 1
+    assert said.count("to the same account") == 2
+    (question,) = waiting(world)
+    assert question.intent.capability.endswith("steel.step2")
+    assert question.intent.evidence["to_be_paid"] == "₹12,50,000"
+    assert question.intent.evidence["found_in"] == "today.csv, line 2, 3 payments"
+    with pytest.raises(DeskError, match="somebody else"):
+        world.answer(ACCOUNTS, question.intent.request_id)
+    world.answer(CFO, question.intent.request_id)
+    assert world.command("check", file, "--wait", "1") == 0
+
+
+def test_one_small_yes_is_not_one_for_110_payments(world, capsys):
+    world.answer(ACCOUNTS, asked(world, "330000").intent.request_id)
+    world.carry_out()
+    assert world.command("check", pieces(world, *["330000"] * 110)) == 1
+    assert ready(world) == []
+    (question,) = waiting(world)
+    assert question.intent.capability == "payments.raise_limit.steel.step3"
+    assert question.intent.evidence["to_be_paid"] == "₹3,63,00,000"
+
+
+def test_pieces_in_several_files_count_together(world, capsys):
+    world.answer(ACCOUNTS, asked(world, "300000").intent.request_id)
+    world.carry_out()
+    first = pieces(world, "150000", "150000")
+    assert world.command("check", first) == 0
+    assert world.command("check", first) == 0  # the same file counts once
+    second = pieces(world, "300000", first=3)
+    assert world.command("check", second) == 1
+    assert "₹3,00,000 went to it before" in capsys.readouterr().out
+    assert len(ready(world)) == 1
+    (question,) = waiting(world)
+    assert question.intent.capability == "payments.raise_limit.steel.step2"
+    assert question.intent.evidence["went_before"] == "₹3,00,000"
+    world.answer(CFO, question.intent.request_id)
+    assert world.command("check", second, "--wait", "1") == 0
+
+
+def another_plant(world) -> str:
+    """A computer of its own: it knows nothing of what the first one let pass."""
+    world.write(
+        "pune.json",
+        world.payments_config
+        | {"plant": "Pune", "findings": str(world.folder / "pune-findings.db")},
+    )
+    return str(world.folder / "pune.json")
+
+
+def test_two_plants_of_a_firm_have_one_limit(world):
+    world.answer(ACCOUNTS, asked(world, "300000").intent.request_id)
+    world.carry_out()
+    assert world.command("check", pieces(world, "300000")) == 0
+    assert main(["check", another_plant(world), pieces(world, "300000", first=2)]) == 1
+
+
+def test_when_two_plants_check_at_once_the_book_decides(world, monkeypatch, capsys):
+    from cbrain.payments import cli
+
+    world.answer(ACCOUNTS, asked(world, "300000").intent.request_id)
+    world.carry_out()
+    mine, theirs = pieces(world, "300000"), world.folder / "theirs.csv"
+    theirs.write_text(payment_file(("G", STRANGE, "300000", "INV 2")), "utf-8")
+    pune, compare = another_plant(world), cli._compare
+
+    def slow(*arguments):
+        """Pune is done between our question and our file."""
+        monkeypatch.setattr(cli, "_compare", compare)
+        seen = compare(*arguments)
+        assert main(["check", pune, str(theirs)]) == 0
+        return seen
+
+    monkeypatch.setattr(cli, "_compare", slow)
+    assert world.command("check", mine) == 2
+    assert "its limit was used up meanwhile. Check again" in capsys.readouterr().err
+    assert ready(world) == [theirs.read_bytes()]
+
+
+@pytest.mark.parametrize(
+    "answer", [{"passed": False}, {}, None, OSError("away"), ValueError("no JSON")]
+)
+def test_a_file_that_the_book_did_not_count_is_not_ready(world, monkeypatch, answer):
+    from cbrain.payments.book import BookClient
+
+    call = BookClient._call
+
+    def broken(self, path, body=None):
+        if body is None:
+            return call(self, path)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(BookClient, "_call", broken)
+    file = put(world, ("Gupta Traders", GUPTA, "5", "INV 1"))
+    assert world.command("check", file) == 2
+    assert ready(world) == []
+
+
+def test_many_new_accounts_in_one_file_are_weighed_together(world):
+    """Twelve times 4.4 lakh, each to another account: two people have to look."""
+    strangers = [Account("WXYZ0004321", f"9120100555{n:05}") for n in range(12)]
+    file = put(
+        world, *((f"Mule {n}", a, "440000", "") for n, a in enumerate(strangers))
+    )
+    assert world.command("check", file) == 1
+    asked_for = waiting(world)
+    assert len(asked_for) == 12
+    for question in asked_for:
+        assert question.intent.capability == "payments.accept_vendor.steel.step3"
+        assert question.intent.evidence["file_total"] == "₹52,80,000 / 12"
+        # And each yes is still for this account's small amount only.
+        assert question.intent.arguments["up_to_paise"] == 5_00_000_00
+    # One at a time does not make it smaller for the rest.
+    (first, *_), rest = (
+        asked_for,
+        put(
+            world,
+            *((f"Mule {n}", a, "440000", "") for n, a in enumerate(strangers[:1])),
+        ),
+    )
+    assert world.command("check", rest) == 1
+    assert len(waiting(world)) == 12
+    assert world.answer(CFO, first.intent.request_id) == "WAITING"
+
+
+def test_a_no_from_above_is_not_taken_to_somebody_below(world, capsys):
+    large = pieces(world, "2000000")
+    assert world.command("check", large) == 1
+    (question,) = waiting(world)
+    world.answer(CFO, question.intent.request_id, "DENY")
+    small = pieces(world, "100")
+    assert world.command("check", small) == 1
+    assert "the approver said NO" in capsys.readouterr().out and waiting(world) == []
+    assert world.command("check", small, "--ask-again") == 1
+    (question,) = waiting(world)
+    assert question.intent.capability.endswith("steel.step2")
+    assert question.intent.arguments["up_to_paise"] == 5_00_000_00
 
 
 @pytest.mark.parametrize(
@@ -489,6 +644,19 @@ def test_observing_stops_nothing_and_counts(world, capsys):
     }.items():
         (line,) = [line for line in said.splitlines() if name in line]
         assert line.split(name)[1].split("<-")[0].strip() == value, said
+
+
+def test_what_went_while_observing_counts_once_it_stops(world):
+    """Nothing was stopped, so the money went, whatever we thought of it."""
+    world.write("observe.json", world.payments_config | {"mode": "observe"})
+    observe = str(world.folder / "observe.json")
+    assert main(["check", observe, pieces(world, "400000")]) == 0
+    (question,) = waiting(world)
+    world.answer(ACCOUNTS, question.intent.request_id)
+    world.carry_out()
+    assert world.command("check", pieces(world, "200000", first=2)) == 1
+    (question,) = waiting(world)
+    assert question.intent.evidence["went_before"] == "₹4,00,000"
 
 
 # ------------------------------------------------------------------- the auditor

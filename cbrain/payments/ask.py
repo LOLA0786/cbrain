@@ -34,23 +34,31 @@ def ask(
     if kind is None:
         raise ValueError("there is nothing to ask")
     claim = result.claim
-    step = firm.step_for(claim.paise)
-    if step is None:
-        raise NotAsked(f"nobody at {firm.name} may approve {rupees(claim.paise, '')}")
+    # Who is asked goes by all that needs a yes in this file, and how much they allow by
+    # this account. By the single payment, small pieces would each find a small step.
+    step, most = firm.step_for(result.file_due), firm.step_for(result.due)
+    if step is None or most is None:
+        total = rupees(result.file_due, "")
+        raise NotAsked(f"nobody at {firm.name} may approve {total}")
     # A vendor in the book is asked for by the book's name, not by the file's.
     known = result.vendor if result.finding is not Finding.NEW else None
     name = known.name if known else claim.name
     number = known.vendor_id if known else vendor_id_for(claim.name)
-    action = capability(kind, firm.key, step)
-    request_id, state = _question(
-        gateway, f"{action} {number} {claim.account}", again=again
-    )
+    # Whoever has the question keeps it, and a no from above is not taken to somebody
+    # below. Neither changes when the file gets smaller.
+    for higher in reversed(firm.steps):
+        action = capability(kind, firm.key, higher)
+        what = f"{action} {number} {claim.account}"
+        if higher is step or _question(gateway, what, again=False)[1] is not None:
+            break
+    request_id, state = _question(gateway, what, again=again)
     if state is not None:
         return request_id, state
 
     evidence = {
         "firm_name": firm.name,
-        "found_in": ", ".join(filter(None, (source, claim.where))),
+        "found_in": ", ".join(filter(None, (source, claim.where)))
+        + (f", {result.count} payments" if result.count > 1 else ""),
         "checked_by": _user(),
     }
     if plant:
@@ -64,9 +72,15 @@ def ask(
             evidence["name_there"] = claim.name
     elif result.vendor is not None:
         evidence["looks_like"] = result.vendor.name
-    if claim.paise is not None:
+    if result.here is not None:
         # Not "amount": to PrivateVault that is a number with a meaning.
-        evidence["to_be_paid"] = rupees(claim.paise, "")
+        evidence["to_be_paid"] = rupees(result.here, "")
+    if result.before:
+        evidence["went_before"] = rupees(result.before, "")
+    if result.file_accounts > 1:
+        evidence["file_total"] = (
+            f"{rupees(result.file_due, '')} / {result.file_accounts}"
+        )
     if result.hint is not None:
         evidence["hint"] = result.hint.value
     intent = gateway.intent(
@@ -78,7 +92,7 @@ def ask(
             "vendor_name": name,
             "ifsc": claim.account.ifsc,
             "account": claim.account.number,
-            "up_to_paise": step.up_to_paise,
+            "up_to_paise": most.up_to_paise,
         },
         evidence=evidence,
     )

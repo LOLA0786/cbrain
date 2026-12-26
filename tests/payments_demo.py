@@ -40,6 +40,19 @@ def main() -> int:
             ("Verma Steel", verma, "48200", "INV 12"),
         )
     )
+    pieces = files / "4-chhote-tukde.csv"
+    pieces.write_text(
+        payment_file(
+            *(
+                ("Orbeth Cables", Account("ABCD0002222", "888800002222"), amount, bill)
+                for amount, bill in (
+                    ("420000", "INV 5/1"),
+                    ("420000", "INV 5/2"),
+                    ("410000", "INV 5/3"),
+                )
+            )
+        )
+    )
     unknown = files / "3-anjaan-layout.csv"
     unknown.write_text("Name,Acc No,IFSC Code,Amt\nGupta Traders,1,2,3\n")
 
@@ -57,21 +70,24 @@ def main() -> int:
             office.command("check", str(changed), "--wait", "10")
             say("4. Aisi file jiska layout kisi ne nahi likha:")
             office.command("check", str(unknown))
-            say("5. Tally mein kisi ne Verma Steel ka account badla:")
+            say("5. 12.5 lakh, teen chhote tukdon mein. Ek hi sawaal, poori rakam ka:")
+            print("   (page par jawab dein: haan ya nahi)")
+            office.command("check", str(pieces), "--wait", "10")
+            say("6. Tally mein kisi ne Verma Steel ka account badla:")
             office.tally.accounts["Verma Steel"] = Account(
                 "ABCD0001111", "777700001111"
             )
             office.command("tally")
-            say("6. CA ke liye register, aur uski jaanch:")
+            say("7. CA ke liye register, aur uski jaanch:")
             today = date.today().isoformat()
             folder = files / "ca-register"
             shutil.rmtree(folder, ignore_errors=True)
             desk = str(office.desk_config)
             desk_command(["export", desk, str(folder), "--from", today, "--to", today])
             desk_command(["verify", str(folder)])
-            say("7. Hafte ki report:")
+            say("8. Hafte ki report:")
             office.command("report")
-            say(f"8. Ab khud: {changed} ko TextEdit mein badlein aur save karein.")
+            say(f"9. Ab khud: {changed} ko TextEdit mein badlein aur save karein.")
             while input("   Phir Enter dabayein (band karne ke liye q): ") != "q":
                 office.command("check", str(changed), "--wait", "2")
     return 0
