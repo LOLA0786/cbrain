@@ -97,6 +97,13 @@ main
   Hindi or English and signs with a fingerprint
   ([`docs/approval-desk.md`](docs/approval-desk.md))
 
+### Payment Check
+
+- `cbrain-payments` compares a net banking file, or the vendors in Tally, with
+  the accounts that the owner knows ([`docs/payment-check.md`](docs/payment-check.md))
+- Each bank's layout is written down. An unknown one is refused, not guessed
+- A new account needs the owner's signature on the phone
+
 ### Exact-Byte Dispatch Contract
 
 `PreparedDispatch` binds execution to:
@@ -438,8 +445,12 @@ cbrain/
 │   ├── privatevault_closure.py
 │   └── privatevault_consumption.py
 ├── deploy/
-│   ├── config.py / strict.py
+│   ├── config.py / strict.py / gateway.py
 │   └── sidecar.py
+├── payments/
+│   ├── layouts.py / accounts.py / check.py
+│   ├── tally.py / book.py / ask.py
+│   └── cli.py / book_cli.py
 ├── desk/
 │   ├── app.py / cli.py / notify.py
 │   ├── people.py / wording.py
@@ -513,8 +524,8 @@ AGENTS.md
 
 ## Remaining Work
 
-1. Read-only connectors for payments: Tally, Zoho Books, RazorpayX and the
-   payment files of net banking
+1. Read a real Tally and a real bank's file with the payment check; then Zoho
+   Books and RazorpayX
 2. Build separate agent, control-plane, sidecar, CRM simulator, and ledger
    simulator containers
 3. Enforce network policy so the agent can reach only PrivateVault and the

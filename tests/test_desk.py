@@ -454,6 +454,22 @@ def test_everything_that_is_signed_is_shown(office):
     assert shown["said"] == [["sender", "मेल कहाँ से आया", "a@b.example"]]
 
 
+def test_codes_are_put_in_words_but_never_in_what_is_signed(office):
+    words = {"ask": "?", "yes": "y", "no": "n"}
+    wording = Wording(
+        {
+            HOLD: {
+                "en": words,
+                "values": {"V-17": {"en": "x"}, "a@b.example": {"en": "x"}},
+            }
+        }
+    )
+    office.ask()
+    shown = wording.presentation(office.approvals.question("r-1"), "en")
+    assert shown["said"] == [["sender", "sender", "x"]]
+    assert ["vendor_id", "vendor_id", "V-17"] in shown["signed"]
+
+
 def test_an_action_without_words_is_still_asked_for(office):
     wording = Wording({})
     office.ask()

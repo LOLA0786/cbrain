@@ -39,7 +39,7 @@ class Wording:
         self._actions: dict[str, dict[str, Any]] = {}
         for capability, value in raw.items():
             entry = strict.object_of(
-                value, capability, needed=(), optional=(*LANGUAGES, "labels")
+                value, capability, needed=(), optional=(*LANGUAGES, "labels", "values")
             )
             spoken = [name for name in LANGUAGES if name in entry]
             if not spoken:
@@ -56,10 +56,11 @@ class Wording:
                 for _, form in _PLACE.findall(words["ask"]):
                     if form and form not in _FORMS:
                         raise ConfigurationError(f"{capability}: no format {form!r}")
-            for label, texts in entry.get("labels", {}).items():
-                strict.object_of(texts, label, needed=(), optional=LANGUAGES)
-                for name in texts:
-                    strict.text(texts, name)
+            for part in ("labels", "values"):
+                for label, texts in entry.get(part, {}).items():
+                    strict.object_of(texts, label, needed=(), optional=LANGUAGES)
+                    for name in texts:
+                        strict.text(texts, name)
             self._actions[capability] = entry
 
     def presentation(self, question: Question, language: str) -> dict[str, Any]:
@@ -77,7 +78,7 @@ class Wording:
         ):
             ask, yes, no = words["ask"], words["yes"], words["no"]
             note = words.get("note", "")
-        labels = entry.get("labels", {})
+        labels, spoken = entry.get("labels", {}), entry.get("values", {})
 
         def label(name: str) -> str:
             text: str = labels.get(name, {}).get(language, visible(name))
@@ -101,7 +102,11 @@ class Wording:
             "note": note,
             "agent": visible(question.intent.agent_id),
             "signed": rows(values),
-            "said": rows(question.intent.evidence),
+            # What gets signed is shown as it is. Of the rest, codes are put in words.
+            "said": [
+                [name, text, spoken.get(value, {}).get(language, value)]
+                for name, text, value in rows(question.intent.evidence)
+            ],
         }
 
 

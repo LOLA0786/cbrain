@@ -66,7 +66,8 @@ p + p, h1 + p, dl + p { margin-top: .75rem; }
 .bad { color: #a32a1d; font-weight: 600; margin-top: 1rem; }
 .number { margin: 1.25rem 0; font-size: 2.5rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 dl { margin-top: .5rem; border-top: 1px solid var(--rule); }
-dl div { padding: .5rem 0; border-bottom: 1px solid var(--rule); }
+dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .4375rem 0; border-bottom: 1px solid var(--rule); }
+dl + dl { margin-top: 0; border-top: 0; }
 dt { color: var(--soft); font-size: .9375rem; line-height: 1.35; }
 dd { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .choose {

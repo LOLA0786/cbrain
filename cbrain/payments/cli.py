@@ -1,0 +1,264 @@
+"""`cbrain-payments`: is the money going to an account that the owner knows?
+
+    cbrain-payments check  CONFIG FILE        a payment file, before it is uploaded
+    cbrain-payments tally  CONFIG             the vendors' accounts in Tally
+    cbrain-payments run    CONFIG             do what the owner has signed
+    cbrain-payments layout TEMPLATE           a start for the layout of a new bank
+    cbrain-payments tally-fields CONFIG       which fields Tally sends, without values
+
+`check` and `tally` end with 0 if every account is known, 1 if something stops, and 2 if
+it could not be checked. Only a file that passes is put into the ready folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from cbrain.deploy import gateway as gateway_file
+from cbrain.deploy import strict
+from cbrain.deploy.config import ConfigurationError
+from cbrain.deploy.gateway import Gateway
+from cbrain.desk.wording import rupees, visible
+from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
+from cbrain.payments.accounts import Claim, PaymentDataError
+from cbrain.payments.ask import NotAsked, ask
+from cbrain.payments.book import BookReader, write_list
+from cbrain.payments.check import Finding, Hint, Result, check
+from cbrain.payments.layouts import MAX_BYTES, Layouts, describe
+from cbrain.payments.tally import Tally, fields, ledgers
+
+_HINTS = {
+    Hint.OTHER_NAME: "this is the account of {vendor}",
+    Hint.IFSC_ONLY: "only the IFSC is another. Did their bank merge or move?",
+    Hint.ZEROS_LOST: "zeros at the start are missing. Excel does that",
+    Hint.LOOKS_LIKE: "the name looks like {vendor}, and is not",
+    Hint.SAME_NAMES: "several vendors have this name",
+}
+_ASKED = {
+    QuestionState.WAITING: "the owner is asked",
+    QuestionState.APPROVED: "the owner said yes, it is being done",
+    QuestionState.RUNNING: "the owner said yes, it is being done",
+    QuestionState.REFUSED: "the owner said NO. To ask once more: --ask-again",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Config:
+    gateway: Gateway
+    book: BookReader
+    layouts: Layouts
+    ready: Path
+    tally: Tally | None
+
+
+def load(raw: object) -> Config:
+    config = strict.object_of(
+        raw,
+        "config",
+        needed=("gateway", "book", "layouts", "ready"),
+        optional=("tally",),
+    )
+    book = strict.object_of(
+        config["book"],
+        "book",
+        needed=("address", "token_environment_variable"),
+        optional=("ca",),
+    )
+    name = strict.text(book, "token_environment_variable")
+    if not (token := os.environ.get(name)):
+        raise ConfigurationError(f"{name} is not set")
+    ready = Path(strict.path(config, "ready"))
+    if not ready.is_dir():
+        raise ConfigurationError(f"{ready} is not a folder")
+    return Config(
+        gateway=gateway_file.load(strict.json_file(strict.path(config, "gateway"))),
+        book=BookReader(
+            strict.text(book, "address"),
+            token=token,
+            ca_file=strict.path(book, "ca") if "ca" in book else None,
+        ),
+        layouts=Layouts(strict.json_file(strict.path(config, "layouts"))),
+        ready=ready,
+        tally=_tally(config["tally"]) if "tally" in config else None,
+    )
+
+
+def _tally(raw: object) -> Tally:
+    value = strict.object_of(raw, "tally", needed=("address", "company"))
+    return Tally(strict.text(value, "address"), strict.text(value, "company"))
+
+
+def check_file(config: Config, args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    with path.open("rb") as file:
+        content = file.read(MAX_BYTES + 1)
+    layout, claims = config.layouts.read(content, args.layout)
+    total = sum(claim.paise or 0 for claim in claims)
+    print(f"{path.name}: {len(claims)} payments, {rupees(total, '')}, layout {layout}")
+    if _compare(config, args, path.name, claims):
+        print("\nSTOP. Do not upload this file.")
+        return 1
+    # The bytes that were checked, whatever became of the file meanwhile.
+    digest = hashlib.sha256(content).hexdigest()
+    ready = config.ready / f"{path.stem}-{digest[:12]}{path.suffix}"
+    if not ready.exists():
+        handle = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o440)
+        with open(handle, "wb") as out:
+            out.write(content)
+    elif ready.read_bytes() != content:
+        raise PaymentDataError(f"{ready} is there already, and is another file")
+    print(f"\nEvery account is known. Upload this one: {ready}\nsha256 {digest}")
+    return 0
+
+
+def check_tally(config: Config, args: argparse.Namespace) -> int:
+    if config.tally is None:
+        raise ConfigurationError("tally is not in the configuration")
+    found = ledgers(config.tally.export())
+    print(f"Tally: {found.vendors} vendors, {len(found.claims)} bank accounts")
+    for problem in found.problems:
+        print(f"  cannot be read: {problem}")
+    if args.save:
+        with open(args.save, "x", encoding="utf-8") as file:
+            file.write(write_list(found.claims))
+        print(
+            f"Saved to {args.save}. Look through it before the vendor book learns it."
+        )
+        return 0
+    stopped = _compare(config, args, "Tally", list(found.claims))
+    if stopped or found.problems:
+        print("\nSTOP. Tally has accounts that the owner does not know.")
+        return 1
+    print("\nEvery account in Tally is known.")
+    return 0
+
+
+def _compare(
+    config: Config, args: argparse.Namespace, source: str, claims: list[Claim]
+) -> bool:
+    """Compare, and ask the owner. With --wait, until everything has its answer."""
+    until = time.monotonic() + args.wait * 60
+    told = ""
+    while True:
+        results = check(claims, config.book.vendors())
+        report, open_questions = _report(config, results, source, args)
+        if report != told:
+            print(report, flush=True)
+            told = report
+        if not any(result.stops for result in results):
+            return False
+        if not open_questions or time.monotonic() >= until:
+            return True
+        args.ask_again = False
+        time.sleep(1)
+        run_approved(config.gateway.runtime, config.gateway.approvals)
+
+
+def _report(
+    config: Config, results: list[Result], source: str, args: argparse.Namespace
+) -> tuple[str, bool]:
+    lines, waiting = [], False
+    for result in results:
+        claim = result.claim
+        if result.finding is Finding.KNOWN and result.hint is None:
+            continue
+        amount = f", {rupees(claim.paise, '')}" if claim.paise is not None else ""
+        where = f"{claim.where}: " if claim.where else ""
+        lines.append(f"  {where}{visible(claim.name)}{amount}")
+        vendor = visible(result.vendor.name) if result.vendor else ""
+        if result.finding is Finding.TWICE:
+            lines.append(f"      TWICE: the same payment is on {result.where}")
+            continue
+        if result.finding is not Finding.KNOWN:
+            old = ", ".join(map(str, result.vendor.accounts)) if result.vendor else ""
+            if result.finding is Finding.CHANGED:
+                lines.append(f"      ACCOUNT CHANGED  known: {old}")
+                lines.append(f"                       now:   {claim.account}")
+            else:
+                lines.append(f"      NEW, never paid before: {claim.account}")
+        if result.hint is not None:
+            lines.append(f"      {_HINTS[result.hint].format(vendor=vendor)}")
+        if result.hint is Hint.ZEROS_LOST:
+            lines.append("      Correct the file. The owner is not asked for this")
+        elif result.finding is not Finding.KNOWN:
+            try:
+                state = ask(config.gateway, result, source, again=args.ask_again)
+            except NotAsked as exc:
+                lines.append(f"      THE OWNER COULD NOT BE ASKED: {exc}")
+                continue
+            waiting |= state is not QuestionState.REFUSED
+            lines.append(f"      {_ASKED[state]}")
+    return "\n".join(lines), waiting
+
+
+def run(config: Config, stop: threading.Event) -> int:
+    while not stop.wait(1.0):
+        for result in run_approved(config.gateway.runtime, config.gateway.approvals):
+            print(f"{result.request_id}: {result.status.value}", flush=True)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="cbrain-payments",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("check", "tally"):
+        command = commands.add_parser(name)
+        command.add_argument("config")
+        if name == "check":
+            command.add_argument("file")
+            command.add_argument("--layout", help="for a file that has no header")
+        else:
+            command.add_argument("--save", help="write the accounts to a new CSV file")
+        command.add_argument("--wait", type=int, default=0, metavar="MINUTES")
+        command.add_argument("--ask-again", action="store_true")
+    commands.add_parser("run").add_argument("config")
+    commands.add_parser("layout").add_argument("template")
+    commands.add_parser("tally-fields").add_argument("config")
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (PaymentDataError, ApprovalError, OSError, ValueError, RuntimeError) as exc:
+        print(f"cbrain-payments: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command == "layout":
+        print(json.dumps(describe(Path(args.template)), indent=2, ensure_ascii=False))
+        return 0
+    if args.command == "tally-fields":
+        # Before there is a book or a gateway: this comes first.
+        raw = strict.json_file(args.config)
+        if not isinstance(raw, dict) or "tally" not in raw:
+            raise ConfigurationError("tally is not in the configuration")
+        for name, count in sorted(fields(_tally(raw["tally"]).export()).items()):
+            print(f"{count:6}  {name}")
+        return 0
+    config = load(strict.json_file(args.config))
+    if args.command == "run":
+        stop = threading.Event()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda *_: stop.set())
+        return run(config, stop)
+    work: Callable[[Config, argparse.Namespace], int] = (
+        check_file if args.command == "check" else check_tally
+    )
+    return work(config, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

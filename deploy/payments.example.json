@@ -1,0 +1,14 @@
+{
+  "gateway": "/etc/cbrain/gateway.json",
+  "book": {
+    "address": "https://vendor-book.internal.example:8460",
+    "token_environment_variable": "VENDOR_BOOK_READ_TOKEN",
+    "ca": "/run/tls/ca.pem"
+  },
+  "layouts": "/etc/cbrain/bank-layouts.json",
+  "ready": "/var/lib/cbrain/ready",
+  "tally": {
+    "address": "http://localhost:9000",
+    "company": "The company's name, as Tally shows it"
+  }
+}
