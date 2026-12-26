@@ -1,0 +1,369 @@
+// The key that signs an approval is made here, from the phone's passkey and a
+// fingerprint, each time anew. It is not stored and never sent. PrivateVault knows
+// its public half.
+
+const WORDS = {
+  hinglish: {
+    name: "Hinglish", lang: "hi-Latn",
+    open: "Fingerprint se kholein", opening: "Yahan aap agent ke kaam ko haan ya nahi kehte hain. Aapki haan ke bina kuch nahi hota.",
+    enrol: "Is phone ko jodein", enrolling: "Yeh phone {org} ke liye haan ya nahi keh payega. Phone aapka fingerprint maangega.",
+    again: "Ek baar aur fingerprint", number: "Yeh number office ko batayein", numberWhy: "Office isse mila kar pakka karega ki yeh aapka hi phone hai. Uske baad yahan kholein.",
+    none: "Abhi koi sawaal nahi hai", noneWhy: "Naya sawaal aate hi yahan dikhega.",
+    signs: "Aap iski manzoori denge", said: "Agent ne yeh dekha", agent: "Kisne poocha", left: "{n} minute bache hain",
+    retry: "Pichhli manzoori nahi chali, isliye dobara poocha gaya:", finger: "Phone par fingerprint lagayein", past: "Aaj ke jawab",
+    APPROVED: "Haan ho gayi, kaam shuru ho raha hai", RUNNING: "Kaam chal raha hai", DONE: "Ho gaya", REFUSED: "Nahi kiya gaya", EXPIRED: "Samay nikal gaya, kuch nahi hua",
+    UNKNOWN: "Pata nahi hua ya nahi. Khud jaakar check karein.",
+    cancelled: "Fingerprint nahi hua. Dobara koshish karein.", unsupported: "Yeh phone ya browser isme nahi chalega. Naya Chrome ya Safari istemal karein.",
+    different: "Jo dikhaya gaya aur jo sign hona tha woh alag hai. Kuch sign nahi hua. Office ko batayein.", offline: "Internet nahi mil raha. Dobara koshish karein.",
+    old_link: "Yeh link purana hai ya ek baar chal chuka hai. Office se naya link maangein.", late: "Der ho gayi. Dobara koshish karein.",
+    not_allowed: "Is phone ko abhi haan kehne ki ijaazat nahi hai. Office se poochein.", answered: "Is sawaal ka jawab ho chuka hai, ya samay nikal gaya.",
+  },
+  hi: {
+    name: "हिन्दी", lang: "hi",
+    open: "फ़िंगरप्रिंट से खोलें", opening: "यहाँ आप एजेंट के काम को हाँ या नहीं कहते हैं। आपकी हाँ के बिना कुछ नहीं होता।",
+    enrol: "इस फ़ोन को जोड़ें", enrolling: "यह फ़ोन {org} के लिए हाँ या नहीं कह पाएगा। फ़ोन आपका फ़िंगरप्रिंट माँगेगा।",
+    again: "एक बार और फ़िंगरप्रिंट", number: "यह नंबर ऑफ़िस को बताएँ", numberWhy: "ऑफ़िस इसे मिलाकर पक्का करेगा कि यह आपका ही फ़ोन है। उसके बाद यहाँ खोलें।",
+    none: "अभी कोई सवाल नहीं है", noneWhy: "नया सवाल आते ही यहाँ दिखेगा।",
+    signs: "आप इसकी मंज़ूरी देंगे", said: "एजेंट ने यह देखा", agent: "किसने पूछा", left: "{n} मिनट बचे हैं",
+    retry: "पिछली मंज़ूरी नहीं चली, इसलिए दोबारा पूछा गया:", finger: "फ़ोन पर फ़िंगरप्रिंट लगाएँ", past: "आज के जवाब",
+    APPROVED: "हाँ हो गई, काम शुरू हो रहा है", RUNNING: "काम चल रहा है", DONE: "हो गया", REFUSED: "नहीं किया गया", EXPIRED: "समय निकल गया, कुछ नहीं हुआ",
+    UNKNOWN: "पता नहीं हुआ या नहीं। ख़ुद जाकर जाँचें।",
+    cancelled: "फ़िंगरप्रिंट नहीं हुआ। दोबारा कोशिश करें।", unsupported: "यह फ़ोन या ब्राउज़र इसमें नहीं चलेगा। नया Chrome या Safari इस्तेमाल करें।",
+    different: "जो दिखाया गया और जो साइन होना था वह अलग है। कुछ साइन नहीं हुआ। ऑफ़िस को बताएँ।", offline: "इंटरनेट नहीं मिल रहा। दोबारा कोशिश करें।",
+    old_link: "यह लिंक पुराना है या एक बार चल चुका है। ऑफ़िस से नया लिंक माँगें।", late: "देर हो गई। दोबारा कोशिश करें।",
+    not_allowed: "इस फ़ोन को अभी हाँ कहने की इजाज़त नहीं है। ऑफ़िस से पूछें।", answered: "इस सवाल का जवाब हो चुका है, या समय निकल गया।",
+  },
+  en: {
+    name: "English", lang: "en",
+    open: "Open with fingerprint", opening: "Here you say yes or no to what an agent wants to do. Nothing happens without your yes.",
+    enrol: "Add this phone", enrolling: "This phone will be able to say yes or no for {org}. It will ask for your fingerprint.",
+    again: "Fingerprint once more", number: "Tell the office this number", numberWhy: "The office compares it, to be sure that this is your phone. After that, open it here.",
+    none: "No question right now", noneWhy: "A new one appears here as soon as it comes.",
+    signs: "This is what you approve", said: "What the agent saw", agent: "Who asks", left: "{n} minutes left",
+    retry: "The last approval was not accepted, so it is asked again:", finger: "Touch the fingerprint sensor", past: "Today's answers",
+    APPROVED: "Approved, starting now", RUNNING: "Running", DONE: "Done", REFUSED: "Not done", EXPIRED: "Too late, nothing happened",
+    UNKNOWN: "It is not known whether it happened. Please check yourself.",
+    cancelled: "No fingerprint. Please try again.", unsupported: "This phone or browser cannot do it. Use an up-to-date Chrome or Safari.",
+    different: "What was shown and what was to be signed differ. Nothing was signed. Tell the office.", offline: "No internet. Please try again.",
+    old_link: "This link is too old, or was used already. Ask the office for a new one.", late: "This took too long. Please try again.",
+    not_allowed: "This phone may not say yes yet. Ask the office.", answered: "This question has its answer already, or its time is over.",
+  },
+};
+
+const view = document.getElementById("view");
+const text = new TextEncoder();
+let language = WORDS[remembered("language")] ? remembered("language") : "hinglish";
+let organisation = "";
+let screen = () => {};
+let timer = 0;
+
+// ---------------------------------------------------------------- the phone's key
+
+const SALT = "cbrain approver key 1";
+const PKCS8 = [0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20];
+
+class Told extends Error {}
+const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+const base64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const prf = async () => ({ prf: { eval: { first: await sha256(text.encode(SALT)) } } });
+
+async function asked(ceremony) {
+  try {
+    return await ceremony;
+  } catch (error) {
+    throw new Told(error.name === "NotAllowedError" || error.name === "AbortError" ? "cancelled" : "unsupported");
+  }
+}
+
+async function newPasskey() {
+  if (!window.PublicKeyCredential) throw new Told("unsupported");
+  const made = await asked(navigator.credentials.create({ publicKey: {
+    rp: { name: organisation },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: organisation, displayName: organisation },
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
+    extensions: await prf(),
+  } }));
+  const result = made.getClientExtensionResults().prf;
+  if (!result?.enabled && !result?.results) throw new Told("unsupported");
+  remember("passkey", base64(made.rawId));
+}
+
+// One fingerprint, one use.
+async function withKey(use) {
+  if (!window.PublicKeyCredential) throw new Told("unsupported");
+  // Without its name the phone asks which passkey, if it has several.
+  const passkey = remembered("passkey");
+  const wanted = { publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    userVerification: "required",
+    allowCredentials: passkey ? [{ type: "public-key", id: Uint8Array.from(atob(passkey), (c) => c.charCodeAt(0)) }] : [],
+    extensions: await prf(),
+  } };
+  const found = await asked(navigator.credentials.get(wanted)).catch((error) => {
+    remember("passkey", null); // it may be gone from the phone
+    throw error;
+  });
+  const secret = found.getClientExtensionResults().prf?.results?.first;
+  if (!secret) throw new Told("unsupported");
+  const material = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveBits"]);
+  const seed = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: text.encode("ed25519 approval signer") }, material, 256));
+  const packed = new Uint8Array([...PKCS8, ...seed]);
+  try {
+    const key = await crypto.subtle.importKey("pkcs8", packed, "Ed25519", true, ["sign"]);
+    const { x } = await crypto.subtle.exportKey("jwk", key);
+    return await use({
+      publicKey: x.replaceAll("-", "+").replaceAll("_", "/") + "=",
+      sign: async (document) => "ed25519:" + base64(await crypto.subtle.sign("Ed25519", key, text.encode(canonical(document)))),
+    });
+  } catch (error) {
+    if (error.name === "NotSupportedError") throw new Told("unsupported");
+    throw error;
+  } finally {
+    seed.fill(0);
+    packed.fill(0);
+    new Uint8Array(secret).fill(0);
+  }
+}
+
+// RFC 8785, for what PrivateVault signs: no fractions.
+function canonical(value) {
+  if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+  if (Number.isSafeInteger(value)) return String(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join()}]`;
+  if (typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join()}}`;
+  }
+  throw new Told("different");
+}
+
+const digest = async (value) =>
+  "sha256:" + [...await sha256(text.encode(canonical(value)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+// ------------------------------------------------------------------ the server
+
+async function api(path, body = {}) {
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Told("offline");
+  }
+  const answer = await response.json().catch(() => ({ error: `error ${response.status}` }));
+  if (!response.ok) throw Object.assign(new Error(answer.error), { status: response.status, code: answer.code });
+  return answer;
+}
+
+async function enrol(code) {
+  return withKey(async (key) => {
+    const document = { spec: "cbrain-desk-enrol/0.1", origin: location.origin, code };
+    return api("enrol", { code, public_key: key.publicKey, signature: await key.sign(document) });
+  });
+}
+
+async function login() {
+  const { nonce } = await api("nonce");
+  await withKey(async (key) => {
+    const document = { spec: "cbrain-desk-login/0.1", origin: location.origin, nonce };
+    await api("login", { nonce, public_key: key.publicKey, signature: await key.sign(document) });
+  });
+}
+
+async function answer(question, decision) {
+  const { draft, request, artifact } = await api("draft", { request_id: question.request_id, decision, language });
+  // The server wrote this paper. It has to say what this phone showed.
+  const action = await digest(question.action);
+  const shown = await digest(question.presentation);
+  const same = canonical(request.action) === canonical(question.action)
+    && request.request_id === question.request_id && artifact.request_id === question.request_id
+    && request.action_digest === action && artifact.action_digest === action
+    && request.presentation_digest === shown && artifact.presentation_digest === shown
+    && artifact.approval_request_digest === await digest(request)
+    && artifact.decision === decision;
+  if (!same) throw new Told("different");
+  return withKey(async (key) => api("answer", { draft, signature: await key.sign(artifact) }));
+}
+
+// ------------------------------------------------------------------- the screens
+
+const spoken = (error) => WORDS[language][error instanceof Told ? error.message : error.code] ?? error.message;
+const word = (name, values = {}) =>
+  WORDS[language][name].replace(/\{(\w+)\}/g, (_, key) => values[key]);
+
+function element(tag, content, attributes = {}) {
+  const made = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === "onclick") made.addEventListener("click", value);
+    else made.setAttribute(name, value);
+  }
+  made.append(...[content ?? []].flat());
+  return made;
+}
+
+// Characters that nobody sees can turn a text around. Hindi's two joiners stay.
+const visible = (value) => (typeof value === "string" ? value : canonical(value))
+  .replace(/(?![\u200c\u200d])\p{C}/gu, (char) => `[U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
+
+const rows = (list) => element("dl", list.map(([label, value]) =>
+  element("div", [element("dt", label), element("dd", value)])));
+
+function show(...parts) {
+  view.replaceChildren(...parts);
+}
+
+// Buttons rest while one of them works, and say what went wrong.
+function button(name, className, work) {
+  return element("button", name, { type: "button", class: className, onclick: async (event) => {
+    const place = event.target.closest("section");
+    place.querySelector(".bad")?.remove();
+    const all = [...document.querySelectorAll("button")];
+    all.forEach((one) => { one.disabled = true; });
+    try {
+      await work();
+    } catch (error) {
+      if (error.status === 401) return locked();
+      const said = spoken(error);
+      place.querySelector(".choose").before(element("p", said, { class: "bad", role: "alert" }));
+    } finally {
+      all.forEach((one) => { one.disabled = false; });
+    }
+  } });
+}
+
+function enrolling(code) {
+  screen = () => enrolling(code);
+  const finish = async () => numbered((await enrol(code)).number);
+  show(element("section", [
+    element("h1", word("enrol")), element("p", word("enrolling", { org: organisation })),
+    element("div", button(word("enrol"), "yes", async () => {
+      await newPasskey();
+      // Some phones want a new touch for the second fingerprint.
+      screen = () => show(element("section", [
+        element("h1", word("again")), element("div", button(word("again"), "yes", finish), { class: "choose" }),
+      ]));
+      screen();
+    }), { class: "choose" }),
+  ]));
+}
+
+function numbered(number) {
+  screen = () => numbered(number);
+  history.replaceState(null, "", "/");
+  show(element("section", [
+    element("h1", word("number")), element("p", number, { class: "number" }), element("p", word("numberWhy")),
+    element("div", button(word("open"), "yes", enter), { class: "choose" }),
+  ]));
+}
+
+function locked() {
+  clearTimeout(timer);
+  screen = locked;
+  show(element("section", [
+    element("h1", organisation), element("p", word("opening")),
+    element("div", button(word("open"), "yes", enter), { class: "choose" }),
+  ]));
+}
+
+async function enter() {
+  await login();
+  await refresh();
+}
+
+let last = "";
+async function refresh() {
+  clearTimeout(timer);
+  const answer = await api("questions", { language });
+  screen = refresh;
+  const now = canonical([language, answer.waiting.map((q) => [q.request_id, q.again]), answer.recent]);
+  if (now !== last || !view.querySelector("[data-open]")) {
+    last = now;
+    list(answer);
+  }
+  timer = setTimeout(() => refresh().catch((error) => {
+    if (error.status) locked(); else timer = setTimeout(() => refresh().catch(locked), 5000);
+  }), 2000);
+}
+
+function list({ waiting, recent, now }) {
+  const parts = waiting.map((question) => asking(question, now));
+  if (!waiting.length) {
+    parts.push(element("section", [element("h1", word("none")), element("p", word("noneWhy"), { class: "soft" })], { "data-open": "" }));
+  }
+  if (recent.length) {
+    parts.push(element("section", [element("h2", word("past")), element("ul", recent.map((one) =>
+      element("li", [element("strong", word(one.state)), one.ask], { class: one.state })), { class: "past" })]));
+  }
+  show(...parts);
+  // What moved under a thumb must not catch its tap.
+  const fresh = [...view.querySelectorAll("button")];
+  fresh.forEach((one) => { one.disabled = true; });
+  setTimeout(() => fresh.forEach((one) => { one.disabled = false; }), 700);
+}
+
+function asking(question, now) {
+  const { presentation, action } = question;
+  const labels = Object.fromEntries(presentation.signed.map(([name, label]) => [name, label]));
+  const names = Object.keys(action.parameters);
+  const order = [...presentation.signed.map(([name]) => name).filter((name) => names.includes(name)), ...names];
+  // The values come from what gets signed, not from the text around it.
+  const signed = [...new Set(order)]
+    .map((name) => [labels[name] ?? visible(name), visible(action.parameters[name])]);
+  const minutes = Math.max(1, Math.round((question.expires_at - now) / 60));
+  const decide = (decision) => async () => {
+    clearTimeout(timer);
+    await answer(question, decision);
+    last = "";
+    await refresh();
+  };
+  return element("section", [
+    element("h1", presentation.ask),
+    ...(question.again ? [element("p", word("retry"), { class: "bad" }), element("p", question.again, { class: "soft" })] : []),
+    ...(presentation.note ? [element("p", presentation.note, { class: "note" })] : []),
+    ...(presentation.said.length ? [element("h2", word("said")), rows(presentation.said.map(([, label, value]) => [label, value]))] : []),
+    element("h2", word("signs")), rows([...signed, [word("agent"), presentation.agent]]),
+    element("p", word("left", { n: minutes }), { class: "soft" }),
+    element("div", [
+      button(presentation.yes, "yes", decide("APPROVE")),
+      button(presentation.no, "no", decide("DENY")),
+    ], { class: "choose" }),
+  ], { "data-open": question.request_id });
+}
+
+// ------------------------------------------------------------------------ start
+
+// Conveniences only: a browser may forget them.
+function remembered(name) {
+  try { return localStorage.getItem(name); } catch { return null; }
+}
+
+function remember(name, value) {
+  try { if (value === null) localStorage.removeItem(name); else localStorage.setItem(name, value); } catch { /* then not */ }
+}
+
+function languages() {
+  document.documentElement.lang = WORDS[language].lang;
+  document.getElementById("languages").replaceChildren(...Object.entries(WORDS).map(([name, words]) =>
+    element("button", words.name, { type: "button", lang: words.lang, "aria-pressed": String(name === language), onclick: () => {
+      language = name;
+      remember("language", name);
+      languages();
+      Promise.resolve(screen()).catch(locked);
+    } })));
+}
+
+async function start() {
+  languages();
+  ({ organisation } = await api("hello"));
+  document.getElementById("organisation").textContent = organisation;
+  document.title = organisation;
+  const code = /^#enrol=([\w-]+)$/.exec(location.hash)?.[1];
+  if (code) enrolling(code); else locked();
+}
+
+const begin = () => start().catch((error) => show(element("section", element("h1", spoken(error)))));
+addEventListener("hashchange", () => { if (location.hash) begin(); });
+begin();

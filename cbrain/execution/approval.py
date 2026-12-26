@@ -289,6 +289,16 @@ def resume(
     return runtime.execute(approvals.question(request_id).intent, no_local_tool)
 
 
+def run_approved(
+    runtime: GovernedRuntime, approvals: SqliteApprovals
+) -> list[GovernedExecution]:
+    """Execute every action that has its yes. Call it again and again."""
+    return [
+        resume(runtime, approvals, question.intent.request_id)
+        for question in approvals.questions(QuestionState.APPROVED)
+    ]
+
+
 def _digest(binding: DecisionBinding) -> str:
     both = [binding.execution_action, binding.dispatch_context]
     return hashlib.sha256(json.dumps(both, sort_keys=True).encode()).hexdigest()
@@ -330,4 +340,5 @@ __all__ = [
     "QuestionState",
     "SqliteApprovals",
     "resume",
+    "run_approved",
 ]

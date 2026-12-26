@@ -9,7 +9,6 @@ in the file and never stand in it.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import signal
 import ssl
@@ -21,7 +20,6 @@ from datetime import UTC, datetime
 from functools import partial
 from http.server import ThreadingHTTPServer
 from importlib import import_module
-from pathlib import Path
 from typing import Any
 
 from cbrain.adapters.privatevault_claim import PrivateVaultAuthorizationClaimCoordinator
@@ -32,6 +30,7 @@ from cbrain.adapters.privatevault_execution import (
     PrivateVaultAgentDNAVerifier,
 )
 from cbrain.consumption import SqliteAuthorizationConsumptionStore
+from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
 from cbrain.execution.sidecar import (
     EnvironmentCredentialBinding,
@@ -48,7 +47,7 @@ _SIDECAR_USAGES = {"dispatch_witness_signer", "closure_signer"}
 
 def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
     """The sidecar of this configuration. Calling it opens the port."""
-    config = _object(
+    config = strict.object_of(
         raw,
         "config",
         needed=(
@@ -63,10 +62,12 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
         ),
         optional=("target_ca", "target_timeout_seconds"),
     )
-    listen = _object(config["listen"], "listen", needed=("host", "port"))
-    tls = _object(config["tls"], "tls", needed=("certificate", "key", "client_ca"))
+    listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
+    tls = strict.object_of(
+        config["tls"], "tls", needed=("certificate", "key", "client_ca")
+    )
 
-    trust = _json(_path(config, "trust_bundle"))
+    trust = strict.json_file(strict.path(config, "trust_bundle"))
     import_module("agent_dna.authority_v01").validate_trust_bundle(trust)
     witness = _signer(config["witness"], "witness", "dispatch_witness_signer", trust)
     closure = _signer(config["closure"], "closure", "closure_signer", trust)
@@ -80,13 +81,15 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
             verifier=PrivateVaultAgentDNAVerifier(AgentDNAVerifiers.load()),
             use_factory=PrivateVaultAuthorizationUseFactory(),
             consumption_store=SqliteAuthorizationConsumptionStore(
-                _path(config, "used_permits")
+                strict.path(config, "used_permits")
             ),
         ),
         connector=PinnedHTTPSConnector(
             routes=routes,
             ssl_context=ssl.create_default_context(
-                cafile=_path(config, "target_ca") if "target_ca" in config else None
+                cafile=strict.path(config, "target_ca")
+                if "target_ca" in config
+                else None
             ),
             timeout_seconds=float(timeout),
         ),
@@ -108,16 +111,16 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
         pinned_trust_bundle=trust,
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(_path(tls, "certificate"), _path(tls, "key"))
-    context.load_verify_locations(_path(tls, "client_ca"))
+    context.load_cert_chain(strict.path(tls, "certificate"), strict.path(tls, "key"))
+    context.load_verify_locations(strict.path(tls, "client_ca"))
     context.verify_mode = ssl.CERT_REQUIRED
     return partial(
         bind_sidecar_server,
         service=service,
-        host=_text(listen, "host"),
-        port=_port(listen),
+        host=strict.text(listen, "host"),
+        port=strict.port(listen),
         ssl_context=context,
-        allowed_client_principals=_texts(config, "clients"),
+        allowed_client_principals=strict.texts(config, "clients"),
     )
 
 
@@ -131,11 +134,13 @@ class _Signer:
 def _signer(raw: object, name: str, usage: str, trust: Mapping[str, Any]) -> _Signer:
     """A key of this sidecar. The trust bundle has to know it, or the evidence it
     signs would turn out worthless only after the target has acted."""
-    value = _object(raw, name, needed=("component_id", "key_id", "key"))
+    value = strict.object_of(raw, name, needed=("component_id", "key_id", "key"))
     key = import_module("agent_dna.key_custody").signer_from_seed_file(
-        _text(value, "key")
+        strict.text(value, "key")
     )
-    signer = _Signer(_text(value, "component_id"), _text(value, "key_id"), key)
+    signer = _Signer(
+        strict.text(value, "component_id"), strict.text(value, "key_id"), key
+    )
     public_key = import_module("agent_dna.authority_v01").encode_public_key(key)
     pinned = [entry for entry in trust["keys"] if entry["public_key"] == public_key]
     if not any(
@@ -159,12 +164,12 @@ def _targets(
     credentials: dict[str, EnvironmentCredentialBinding] = {}
     for index, item in enumerate(raw):
         where = f"targets[{index}]"
-        target = _object(
+        target = strict.object_of(
             item,
             where,
             needed=("destination", "host", "port", "operations", "credential"),
         )
-        credential = _object(
+        credential = strict.object_of(
             target["credential"],
             f"{where}.credential",
             needed=("audience", "environment_variable"),
@@ -174,15 +179,15 @@ def _targets(
         if not isinstance(prefix, str):
             raise ConfigurationError(f"{where}.credential: prefix must be text")
         route = HTTPSRoute(
-            destination=_text(target, "destination"),
-            host=_text(target, "host"),
-            port=_port(target),
-            operations=_texts(target, "operations"),
-            credential_audience=_text(credential, "audience"),
+            destination=strict.text(target, "destination"),
+            host=strict.text(target, "host"),
+            port=strict.port(target),
+            operations=strict.texts(target, "operations"),
+            credential_audience=strict.text(credential, "audience"),
         )
         binding = EnvironmentCredentialBinding(
-            _text(credential, "environment_variable"),
-            _text({"header": "Authorization"} | credential, "header"),
+            strict.text(credential, "environment_variable"),
+            strict.text({"header": "Authorization"} | credential, "header"),
             prefix,
         )
         if route.destination in routes:
@@ -193,50 +198,6 @@ def _targets(
             raise ConfigurationError(f"{binding.environment_variable} is not set")
         routes[route.destination] = route
     return routes, credentials
-
-
-def _object(
-    raw: object, where: str, *, needed: Sequence[str], optional: Sequence[str] = ()
-) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise ConfigurationError(f"{where} must be an object")
-    if missing := sorted(set(needed) - set(raw)):
-        raise ConfigurationError(f"{where} needs {', '.join(missing)}")
-    if unknown := sorted(set(raw) - set(needed) - set(optional)):
-        raise ConfigurationError(f"{where} has unknown {', '.join(unknown)}")
-    return raw
-
-
-def _text(raw: Mapping[str, Any], key: str) -> str:
-    value = raw[key]
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigurationError(f"{key} must be non-empty text")
-    return value
-
-
-def _path(raw: Mapping[str, Any], key: str) -> str:
-    value = _text(raw, key)
-    if not Path(value).is_absolute():
-        raise ConfigurationError(f"{key} must be an absolute path")
-    return value
-
-
-def _texts(raw: Mapping[str, Any], key: str) -> frozenset[str]:
-    value = raw[key]
-    if not isinstance(value, list) or not value:
-        raise ConfigurationError(f"{key} must be a list with at least one entry")
-    return frozenset(_text({key: item}, key) for item in value)
-
-
-def _port(raw: Mapping[str, Any]) -> int:
-    value = raw["port"]
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 65536:
-        raise ConfigurationError("port must be a number from 1 to 65535")
-    return value
-
-
-def _json(path: str) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def _now() -> str:
@@ -251,7 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        sidecar = load(_json(args.config))
+        sidecar = load(strict.json_file(args.config))
         if args.check:
             print("cbrain-sidecar: the configuration is good")
             return 0

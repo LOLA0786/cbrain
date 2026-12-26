@@ -1,0 +1,159 @@
+"""Say an action in the words of the person who has to approve it.
+
+The words come from the operator's file, the values from the action itself. Every
+parameter of the action is listed too, whether the words mention it or not: what
+gets signed is never hidden.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections.abc import Mapping
+from typing import Any
+
+from cbrain.deploy import strict
+from cbrain.deploy.config import ConfigurationError
+from cbrain.execution.approval import Question
+
+LANGUAGES = ("hinglish", "hi", "en")
+PRESENTATION_SPEC = "cbrain-presentation/0.1"
+_PLACE = re.compile(r"\{(\w+)(?::(\w+))?\}")
+_UNKNOWN = {
+    "hinglish": ("Yeh kaam karne dein: {capability}?", "Haan, karne do", "Nahi"),
+    "hi": ("यह काम करने दें: {capability}?", "हाँ, करने दो", "नहीं"),
+    "en": ("Allow this: {capability}?", "Yes, allow it", "No"),
+}
+_UNITS = {
+    "hinglish": (("din", "din"), ("ghanta", "ghante"), ("minute", "minute")),
+    "hi": (("दिन", "दिन"), ("घंटा", "घंटे"), ("मिनट", "मिनट")),
+    "en": (("day", "days"), ("hour", "hours"), ("minute", "minutes")),
+}
+
+
+class Wording:
+    def __init__(self, raw: object) -> None:
+        if not isinstance(raw, dict):
+            raise ConfigurationError("the wording must be an object")
+        self._actions: dict[str, dict[str, Any]] = {}
+        for capability, value in raw.items():
+            entry = strict.object_of(
+                value, capability, needed=(), optional=(*LANGUAGES, "labels")
+            )
+            spoken = [name for name in LANGUAGES if name in entry]
+            if not spoken:
+                raise ConfigurationError(f"{capability} has no language")
+            for name in spoken:
+                words = strict.object_of(
+                    entry[name],
+                    f"{capability}.{name}",
+                    needed=("ask", "yes", "no"),
+                    optional=("note",),
+                )
+                for key in words:
+                    strict.text(words, key)
+                for _, form in _PLACE.findall(words["ask"]):
+                    if form and form not in _FORMS:
+                        raise ConfigurationError(f"{capability}: no format {form!r}")
+            for label, texts in entry.get("labels", {}).items():
+                strict.object_of(texts, label, needed=(), optional=LANGUAGES)
+                for name in texts:
+                    strict.text(texts, name)
+            self._actions[capability] = entry
+
+    def presentation(self, question: Question, language: str) -> dict[str, Any]:
+        """Exactly what the phone shows. Its digest is part of what gets signed."""
+        if language not in LANGUAGES:
+            raise ValueError("this language is not here")
+        capability = question.intent.capability
+        entry = self._actions.get(capability, {})
+        values = question.execution_action["parameters"]
+        ask, yes, no = _UNKNOWN[language]
+        note = ""
+        words = entry.get(language)
+        if words is not None and all(
+            name in values for name, _ in _PLACE.findall(words["ask"])
+        ):
+            ask, yes, no = words["ask"], words["yes"], words["no"]
+            note = words.get("note", "")
+        labels = entry.get("labels", {})
+
+        def label(name: str) -> str:
+            text: str = labels.get(name, {}).get(language, visible(name))
+            return text
+
+        def order(name: str) -> int:
+            return list(labels).index(name) if name in labels else len(labels)
+
+        def rows(source: Mapping[str, Any]) -> list[list[str]]:
+            return [
+                [visible(name), label(name), plain(source[name])]
+                for name in sorted(source, key=lambda name: (order(name), name))
+            ]
+
+        return {
+            "spec": PRESENTATION_SPEC,
+            "language": language,
+            "ask": fill(ask, {"capability": capability} | dict(values), language),
+            "yes": yes,
+            "no": no,
+            "note": note,
+            "agent": visible(question.intent.agent_id),
+            "signed": rows(values),
+            "said": rows(question.intent.evidence),
+        }
+
+
+def fill(words: str, values: Mapping[str, Any], language: str) -> str:
+    def value(place: re.Match[str]) -> str:
+        name, form = place.groups()
+        return _FORMS[form](values[name], language) if form else plain(values[name])
+
+    return _PLACE.sub(value, words)
+
+
+def plain(value: Any) -> str:
+    if isinstance(value, str):
+        return visible(value)
+    return visible(json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+def visible(text: str) -> str:
+    """Characters that nobody sees can turn a text around, or hide a part of it.
+    The two joiners of Hindi are left alone."""
+    return "".join(
+        f"[U+{ord(char):04X}]"
+        if unicodedata.category(char)[0] == "C" and char not in "\u200c\u200d"
+        else char
+        for char in text
+    )
+
+
+def duration(value: Any, language: str) -> str:
+    """Minutes, as a person says them."""
+    if type(value) is not int or value <= 0:
+        return plain(value)
+    parts = []
+    days, rest = divmod(value, 1440) if value >= 2880 else (0, value)
+    for amount, unit in zip((days, *divmod(rest, 60)), _UNITS[language], strict=True):
+        if amount:
+            parts.append(f"{amount} {unit[amount != 1]}")
+    return " ".join(parts)
+
+
+def rupees(value: Any, _language: str) -> str:
+    """Paise, as rupees with the Indian grouping: 125000050 is ₹12,50,000.50."""
+    if type(value) is not int or value < 0:
+        return plain(value)
+    whole, paise = divmod(value, 100)
+    text = str(whole)
+    head, tail = text[:-3], text[-3:]
+    pairs = re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", head)
+    number = f"{pairs},{tail}" if head else tail
+    return f"₹{number}" + (f".{paise:02d}" if paise else "")
+
+
+_FORMS = {"duration": duration, "rupees": rupees}
+
+__all__ = ["LANGUAGES", "Wording", "visible"]
