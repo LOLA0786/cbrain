@@ -57,8 +57,16 @@ not this program: each firm and step is an action of its own, with the firm and 
 amount in what gets signed. A check that was taken over and asks for more than the step
 allows is stopped before anybody is asked.
 
-- A yes is for one account of one vendor at one firm, for payments up to the step's
-  amount. A larger payment to the same account later goes to the people of that step.
+- A yes is for one account of one vendor at one firm, up to a step's amount **in 30
+  days**. What is above that goes to the people of the step above.
+- Small pieces count as the whole. All payments to an account are added up, in one file,
+  in several files and from all plants of the firm. The vendor book keeps that count, not
+  the computer that checks, and looks at it once more before a file is ready.
+- Who is asked goes by everything in the file that needs a yes. Twelve new accounts with
+  4.4 lakh each are 52.8 lakh, and go to the people for that. Each yes is still for the
+  one account and its own amount.
+- A question stays with the people who have it, and so does their no, when the file gets
+  smaller afterwards.
 - Where two must sign, both sign the same paper. One no ends it.
 - The accounts of the first list hold for any amount.
 - Each phone shows only what its owner may approve.
@@ -94,8 +102,8 @@ key is proven.
 ## Set it up
 
 1. The vendor book, on a machine that the office does not work on
-   (`deploy/vendor-book.example.json`). Two tokens: the check reads with one, only the
-   sidecar has the one that writes.
+   (`deploy/vendor-book.example.json`). Two tokens: with one the check reads, and reports
+   the files that pass. Only the sidecar has the other, which adds accounts.
 2. The first entries, firm by firm, from Tally or typed:
    `cbrain-payments tally CONFIG --save list.csv`. **A person looks through this list.**
    What is wrong in it is "known" from then on. Then
@@ -128,6 +136,11 @@ could not be checked.
 - **No real bank's file and no real Tally has been read yet.** The layout in the example
   is made up, and the names of Tally's fields are from memory.
   `cbrain-payments tally-fields` shows the ones a real Tally sends, without values.
+- Pieces with a new account each, in files of their own, are weighed file by file. Each
+  is a question of its own, and a small one goes to a small step. There is no limit yet
+  for all new accounts of a firm together.
+- A ready file that is uploaded to the bank twice is counted once.
+- A file that passed and was never uploaded counts all the same.
 - The plant is written down and does not decide who approves. The firm does.
 - Who made the file is written down by their computer login (`checked_by`). That the
   maker does not approve it as well is not enforced: give the roles accordingly.

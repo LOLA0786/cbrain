@@ -1,8 +1,11 @@
 """The vendor book: which accounts the owner knows. A server of its own.
 
-Whoever can write here decides where money may go. So there are two tokens: the check
-reads with one, and the other is with the sidecar alone, which writes what the owner has
-signed and nothing else.
+Whoever can write here decides where money may go. So there are two tokens. The other is
+with the sidecar alone, which writes what the owner has signed and nothing else. The
+check has the first: with it, it reads, and reports each file before it lets it through.
+
+The count of what went to an account is kept here and not with the check. Two plants of
+a firm have a check each, and one limit.
 """
 
 from __future__ import annotations
@@ -11,9 +14,11 @@ import csv
 import hmac
 import io
 import json
+import re
 import sqlite3
 import ssl
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -22,12 +27,14 @@ from typing import Any
 from urllib.parse import quote
 
 from cbrain.payments.accounts import Account, Claim, PaymentDataError, clean_name
-from cbrain.payments.check import Vendor, vendor_id_for
+from cbrain.payments.check import DAYS, Vendor, vendor_id_for
 
 MAX_BODY = 8 * 1024
+MAX_FILE = 16 * 1024 * 1024
 MAX_ANSWER = 64 * 1024 * 1024
 HEADER = ["vendor", "ifsc", "account"]
 _TEXTS = {"firm", "vendor_id", "vendor_name", "ifsc", "account"}
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS vendors (
@@ -47,6 +54,15 @@ _SCHEMA = (
         PRIMARY KEY (firm, ifsc, number),
         FOREIGN KEY (firm, vendor_id) REFERENCES vendors
     )""",
+    """CREATE TABLE IF NOT EXISTS passed (
+        firm TEXT NOT NULL,
+        file TEXT NOT NULL,
+        ifsc TEXT NOT NULL,
+        number TEXT NOT NULL,
+        paise INTEGER NOT NULL,
+        at REAL NOT NULL,
+        PRIMARY KEY (firm, file, ifsc, number)
+    )""",
 )
 
 
@@ -60,8 +76,10 @@ class Book:
             for statement in _SCHEMA:
                 db.execute(statement)
 
-    def vendors(self, firm: str) -> list[Vendor]:
+    def vendors(self, firm: str, file: str = "") -> list[Vendor]:
+        """With what went to each limited account, but in this same file."""
         with self._change() as db:
+            went = self._passed(db, firm, file)
             rows = db.execute(
                 "SELECT vendor_id, name, ifsc, number, up_to_paise FROM vendors"
                 " JOIN accounts USING (firm, vendor_id) WHERE firm=?"
@@ -71,7 +89,49 @@ class Book:
         found: dict[str, tuple[str, dict[Account, int | None]]] = {}
         for vendor_id, name, ifsc, number, up_to in rows:
             found.setdefault(vendor_id, (name, {}))[1][Account(ifsc, number)] = up_to
-        return [_vendor(key, name, known) for key, (name, known) in found.items()]
+        return [_vendor(key, *entry, went) for key, entry in found.items()]
+
+    def let_pass(
+        self, firm: str, file: str, sums: Mapping[Account, int], *, observe: bool
+    ) -> None:
+        """Count a file, once however often it comes, before it may go to the bank. The
+        limits are looked at again under one lock: another file may have used them up
+        since the check has asked. Observing, it only counts."""
+        with self._change() as db:
+            went = self._passed(db, firm, file)
+            rows = db.execute(
+                "SELECT ifsc, number, up_to_paise FROM accounts WHERE firm=?", (firm,)
+            )
+            limits = {Account(ifsc, number): up_to for ifsc, number, up_to in rows}
+            for account, paise in () if observe else sums.items():
+                if account not in limits:
+                    raise PaymentDataError(f"{account} is not in the book")
+                limit = limits[account]
+                if limit is not None and went.get(account, 0) + paise > limit:
+                    raise PaymentDataError(
+                        f"{account}: its limit was used up meanwhile. Check again"
+                    )
+            db.execute(
+                "DELETE FROM passed WHERE firm=? AND (file=? OR at<=?)",
+                (firm, file, self._clock() - DAYS * 86400),
+            )
+            db.executemany(
+                "INSERT INTO passed VALUES (?,?,?,?,?,?)",
+                [
+                    (firm, file, account.ifsc, account.number, paise, self._clock())
+                    for account, paise in sums.items()
+                ],
+            )
+
+    def _passed(
+        self, db: sqlite3.Connection, firm: str, file: str
+    ) -> dict[Account, int]:
+        rows = db.execute(
+            "SELECT ifsc, number, SUM(paise) FROM passed"
+            " WHERE firm=? AND file!=? AND at>? GROUP BY ifsc, number",
+            (firm, file, self._clock() - DAYS * 86400),
+        )
+        return {Account(ifsc, number): paise for ifsc, number, paise in rows}
 
     def learn(self, firm: str, claims: Iterable[Claim]) -> int:
         """The first entries of a firm, that a person has looked through. Only once:
@@ -91,8 +151,8 @@ class Book:
     def accept(
         self, firm: str, vendor_id: str, name: str, account: Account, up_to: int
     ) -> bool:
-        """What the owner has signed: this account, for payments up to this much.
-        False if the book allows it already."""
+        """What the owner has signed: this account, up to this much in DAYS. False if
+        the book allows it already."""
         with self._change() as db:
             return self._add(db, firm, vendor_id, name, account, up_to, "APPROVED")
 
@@ -164,17 +224,30 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
     async def vendors(request: Request) -> Response:
         if not allowed(request, read_token):
             return JSONResponse({"error": "token"}, status_code=401)
-        firm = request.query_params.get("firm", "")
-        return JSONResponse({"vendors": [as_json(v) for v in book.vendors(firm)]})
+        asked = request.query_params
+        found = book.vendors(asked.get("firm", ""), asked.get("file", ""))
+        return JSONResponse({"vendors": [as_json(v) for v in found]})
+
+    async def let_pass(request: Request) -> Response:
+        if not allowed(request, read_token):
+            return JSONResponse({"error": "token"}, status_code=401)
+        if (raw := await _body(request, MAX_FILE)) is None:
+            return JSONResponse({"error": "too much"}, status_code=413)
+        try:
+            firm, file, sums, observe = _file_from(json.loads(raw))
+        except (ValueError, KeyError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        try:
+            book.let_pass(firm, file, sums, observe=observe)
+        except PaymentDataError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse({"passed": True})
 
     async def accept(request: Request) -> Response:
         if not allowed(request, write_token):
             return JSONResponse({"error": "token"}, status_code=401)
-        raw = b""
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > MAX_BODY:
-                return JSONResponse({"error": "too much"}, status_code=413)
+        if (raw := await _body(request, MAX_BODY)) is None:
+            return JSONResponse({"error": "too much"}, status_code=413)
         try:
             body = json.loads(raw)
             if not isinstance(body, dict) or set(body) != {*_TEXTS, "up_to_paise"}:
@@ -199,11 +272,40 @@ def create_app(book: Book, *, read_token: str, write_token: str) -> Any:
         routes=[
             Route("/v1/vendors", vendors, methods=["GET"]),
             Route("/v1/accounts", accept, methods=["POST"]),
+            Route("/v1/passed", let_pass, methods=["POST"]),
         ]
     )
 
 
-class BookReader:
+async def _body(request: Any, most: int) -> bytes | None:
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > most:
+            return None
+    return bytes(raw)
+
+
+def _file_from(body: Any) -> tuple[str, str, dict[Account, int], bool]:
+    if not isinstance(body, dict) or set(body) != {"firm", "file", "observe", "sums"}:
+        raise PaymentDataError("these are not the fields of a file")
+    firm, file, observe = body["firm"], body["file"], body["observe"]
+    if not isinstance(firm, str) or not firm or type(observe) is not bool:
+        raise PaymentDataError("firm is a text, and observe is true or false")
+    if not isinstance(file, str) or _DIGEST.fullmatch(file) is None:
+        raise PaymentDataError("file is the sha256 of the file")
+    sums: dict[Account, int] = {}
+    for item in body["sums"]:
+        account, paise = Account.read(item["ifsc"], item["account"]), item["paise"]
+        if type(paise) is not int or paise < 1 or account in sums:
+            raise PaymentDataError("each account once, with a whole number of paise")
+        sums[account] = paise
+    if not sums:
+        raise PaymentDataError("a file without payments")
+    return firm, file, sums, observe
+
+
+class BookClient:
     """The check's side of it."""
 
     def __init__(
@@ -212,21 +314,54 @@ class BookReader:
         if not address.startswith("https://"):
             raise ValueError("the book's address must be https")
         self._firm, self._token = firm, token
-        self._url = f"{address.rstrip('/')}/v1/vendors?firm={quote(firm, safe='')}"
+        self._address = address.rstrip("/")
         self._tls = ssl.create_default_context(cafile=ca_file)
 
-    def vendors(self) -> list[Vendor]:
+    def _call(self, path: str, body: object = None) -> Any:
         request = urllib.request.Request(
-            self._url, headers={"Authorization": f"Bearer {self._token}"}
+            f"{self._address}{path}",
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self._token}"},
         )
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
             urllib.request.HTTPSHandler(context=self._tls),
         )
+        with opener.open(request, timeout=10) as response:
+            return json.loads(response.read(MAX_ANSWER + 1))
+
+    def let_pass(self, file: str, sums: Mapping[Account, int], observe: bool) -> None:
+        """Nothing goes to the bank that the book has not counted."""
+        body = {
+            "firm": self._firm,
+            "file": file,
+            "observe": observe,
+            "sums": [
+                {"ifsc": account.ifsc, "account": account.number, "paise": paise}
+                for account, paise in sums.items()
+            ],
+        }
         try:
-            with opener.open(request, timeout=10) as response:
-                raw = response.read(MAX_ANSWER + 1)
-            found = [from_json(value) for value in json.loads(raw)["vendors"]]
+            answer = self._call("/v1/passed", body)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                said = exc.read(MAX_BODY).decode("utf-8", "replace")
+            if exc.code == 409:
+                raise PaymentDataError(json.loads(said)["error"]) from exc
+            raise PaymentDataError(
+                f"the vendor book did not count this file: {exc.code}"
+            ) from exc
+        except (OSError, ValueError) as exc:
+            raise PaymentDataError(
+                f"the vendor book does not answer: {type(exc).__name__}"
+            ) from exc
+        if answer != {"passed": True}:
+            raise PaymentDataError("the vendor book did not count this file")
+
+    def vendors(self, file: str = "") -> list[Vendor]:
+        path = f"/v1/vendors?firm={quote(self._firm, safe='')}&file={quote(file)}"
+        try:
+            found = [from_json(value) for value in self._call(path)["vendors"]]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise PaymentDataError(
                 f"the vendor book does not answer: {type(exc).__name__}"
@@ -243,7 +378,12 @@ def as_json(vendor: Vendor) -> dict[str, Any]:
         "vendor_id": vendor.vendor_id,
         "vendor_name": vendor.name,
         "accounts": [
-            {"ifsc": a.ifsc, "account": a.number, "up_to_paise": vendor.limits.get(a)}
+            {
+                "ifsc": a.ifsc,
+                "account": a.number,
+                "up_to_paise": vendor.limits.get(a),
+                "passed_paise": vendor.passed.get(a, 0),
+            }
             for a in vendor.accounts
         ],
     }
@@ -251,17 +391,27 @@ def as_json(vendor: Vendor) -> dict[str, Any]:
 
 def from_json(value: Mapping[str, Any]) -> Vendor:
     known: dict[Account, int | None] = {}
+    went: dict[Account, int] = {}
     for item in value["accounts"]:
-        up_to = item["up_to_paise"]
+        account = Account.read(item["ifsc"], item["account"])
+        up_to, passed = item["up_to_paise"], item["passed_paise"]
         if up_to is not None and (type(up_to) is not int or up_to < 1):
             raise PaymentDataError("up_to_paise is not a whole number")
-        known[Account.read(item["ifsc"], item["account"])] = up_to
-    return _vendor(value["vendor_id"], clean_name(value["vendor_name"]), known)
+        if type(passed) is not int or passed < 0:
+            raise PaymentDataError("passed_paise is not a whole number")
+        known[account], went[account] = up_to, passed
+    return _vendor(value["vendor_id"], clean_name(value["vendor_name"]), known, went)
 
 
-def _vendor(vendor_id: str, name: str, known: Mapping[Account, int | None]) -> Vendor:
+def _vendor(
+    vendor_id: str,
+    name: str,
+    known: Mapping[Account, int | None],
+    went: Mapping[Account, int],
+) -> Vendor:
     limits = {account: limit for account, limit in known.items() if limit is not None}
-    return Vendor(vendor_id, name, tuple(known), limits)
+    passed = {account: went[account] for account in limits if went.get(account)}
+    return Vendor(vendor_id, name, tuple(known), limits, passed)
 
 
 def write_list(claims: Iterable[Claim]) -> str:
@@ -296,4 +446,4 @@ def read_list(content: bytes) -> list[Claim]:
     return claims
 
 
-__all__ = ["Book", "BookReader", "create_app", "read_list", "write_list"]
+__all__ = ["Book", "BookClient", "create_app", "read_list", "write_list"]
