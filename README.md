@@ -328,7 +328,7 @@ Exact upstream identities are stored in [`upstreams.lock.json`](upstreams.lock.j
 | --- | --- | --- |
 | Hermes Agent | `NousResearch/hermes-agent` | `f3cda0ceb18d8ba7465a6d223098ef0e56c8fee1` |
 | GBrain | `garrytan/gbrain` | `c6dc0adf26a2d20df1147d2ec87c8922ca86d410` |
-| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `65673769d4c7cd2de980f5f5c335ac09141b7434` |
+| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `b65b33d764c4876bb795002ae760ad946cee4da5` |
 
 Upstream changes require review and conformance testing before these pins are updated.
 
@@ -379,7 +379,11 @@ Optional dependency groups:
 ```bash
 uv sync --extra frameworks
 uv sync --extra privatevault
+uv sync --extra crewai
 ```
+
+CrewAI has a group of its own. It asks for `mcp` 1.x and PrivateVault for `mcp`
+2.x, so the two cannot be installed in one environment.
 
 Do not install the heavy framework group in Google Cloud Shell. Build it through the remote container pipeline.
 

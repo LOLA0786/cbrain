@@ -11,9 +11,10 @@ Never imported by cbrain/.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,6 +84,7 @@ class PinnedServer:
     keyring: ServerKeyring
     organisation_id: str
     api_keys: Mapping[str, str]
+    presenters: Mapping[str, str]
 
     def transport(self, agent_id: str) -> TestClientTransport:
         return TestClientTransport(self.client, api_key=self.api_keys[agent_id])
@@ -122,6 +124,7 @@ def pinned_privatevault_server(
     blocked_capabilities: tuple[str, ...] = (),
     loop_events_required: bool = False,
     secure_profile: bool = False,
+    operations: Sequence[Mapping[str, Any]] = (),
 ) -> Iterator[PinnedServer]:
     """Start the pinned server with one full-scope API key per agent.
 
@@ -199,8 +202,29 @@ def pinned_privatevault_server(
     )
     monkeypatch.setenv("PV_TRUST_BUNDLE", str(tmp_path / "trust-bundle.json"))
     monkeypatch.delenv("PV_ALLOW_NO_AUTH", raising=False)
+    presenters = {
+        agent_id: "sha256:" + hashlib.sha256(agent_id.encode()).hexdigest()
+        for agent_id in (grants if secure_profile else ())
+    }
     if secure_profile:
         from agent_dna.signer_python import ReceiptSigner
+
+        (tmp_path / "presenters.json").write_text(
+            json.dumps(
+                {
+                    "spec": "pv-presenter-bundle/0.1",
+                    "organisation_id": organisation_id,
+                    "presenters": {name: [key] for name, key in presenters.items()},
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("PV_PRESENTER_BUNDLE", str(tmp_path / "presenters.json"))
+        (tmp_path / "operations.json").write_text(
+            json.dumps({"spec": "pv-operations/0.1", "operations": list(operations)}),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("PV_OPERATIONS_FILE", str(tmp_path / "operations.json"))
 
         receipt_seed = "ab" * 32
         receipt = ReceiptSigner(seed_hex=receipt_seed)
@@ -243,6 +267,8 @@ def pinned_privatevault_server(
         )
         monkeypatch.setenv("PV_SECURE_PROFILE", "1")
     else:
+        monkeypatch.delenv("PV_PRESENTER_BUNDLE", raising=False)
+        monkeypatch.delenv("PV_OPERATIONS_FILE", raising=False)
         monkeypatch.delenv("PV_SECURE_PROFILE", raising=False)
         monkeypatch.delenv("PV_RECEIPT_SIGNING_KEY", raising=False)
         monkeypatch.delenv("PV_TRUSTED_PUBLIC_KEYS", raising=False)
@@ -266,6 +292,7 @@ def pinned_privatevault_server(
             keyring=keyring,
             organisation_id=organisation_id,
             api_keys=api_keys,
+            presenters=presenters,
         )
 
     server._pv_signer_cache.clear()

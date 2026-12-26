@@ -194,6 +194,16 @@ def secure_pv(tmp_path, monkeypatch):
         grants={BUYER: (PO_CREATE,)},
         loop_events_required=True,
         secure_profile=True,
+        operations=[
+            {
+                "operation_id": "create-purchase-order",
+                "capability": PO_CREATE,
+                "transport": "https",
+                "destination": "erp-sandbox.example",
+                "operation": "POST /v1/purchase-orders",
+                "parameters_schema": {"type": "object"},
+            }
+        ],
     ) as server:
         yield server
 
@@ -206,7 +216,7 @@ def test_secure_profile_mints_with_signed_receipt_and_trusted_events(secure_pv):
     harness.issuer = PrivateVaultAuthorizationClient(
         harness.transport,
         organisation_id=ORG,
-        evidence_digests=evidence(),
+        presenter_identity_digest=secure_pv.presenters[BUYER],
         require_security_events=True,
         security_event_provider=SealedDecisionInvokeEvidence(clock=now_rfc3339),
     )
@@ -228,6 +238,10 @@ def test_secure_profile_mints_with_signed_receipt_and_trusted_events(secure_pv):
 
     issued = harness.issuer.issue(action=action, decision=decision, planned=planned)
     assert issued.authorization["max_uses"] == 1
+    assert (
+        issued.authorization["expected_presenter_identity_digest"]
+        == secure_pv.presenters[BUYER]
+    )
 
     store = MemoryConsumptionStore()
     calls: list[Any] = []
@@ -237,3 +251,31 @@ def test_secure_profile_mints_with_signed_receipt_and_trusted_events(secure_pv):
     )
     assert result.status is ExecutionStatus.EXECUTED, result.reason
     assert calls == [ARGUMENTS]
+
+
+def test_secure_profile_refuses_evidence_that_the_caller_made_up(secure_pv):
+    harness = Harness(secure_pv)
+    harness.issuer = PrivateVaultAuthorizationClient(
+        harness.transport,
+        organisation_id=ORG,
+        evidence_digests=evidence(),
+        presenter_identity_digest=secure_pv.presenters[BUYER],
+        security_event_provider=SealedDecisionInvokeEvidence(clock=now_rfc3339),
+    )
+    action = intent(request_id="req-secure-002")
+    decision, planned = harness.bound_decision(action)
+    with pytest.raises(AuthorizationRefused, match="EVIDENCE_MISMATCH"):
+        harness.issuer.issue(action=action, decision=decision, planned=planned)
+
+
+def test_secure_profile_refuses_a_permit_that_names_nobody(secure_pv):
+    harness = Harness(secure_pv)
+    harness.issuer = PrivateVaultAuthorizationClient(
+        harness.transport,
+        organisation_id=ORG,
+        security_event_provider=SealedDecisionInvokeEvidence(clock=now_rfc3339),
+    )
+    action = intent(request_id="req-secure-003")
+    decision, planned = harness.bound_decision(action)
+    with pytest.raises(AuthorizationRefused, match="PRESENTER_REQUIRED"):
+        harness.issuer.issue(action=action, decision=decision, planned=planned)
