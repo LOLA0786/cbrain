@@ -8,9 +8,10 @@ It normalizes tool calls from agent frameworks, sends consequential actions to P
 > decision and evidence adapters, atomic authorization consumption, exact-byte
 > gateway, independent sidecar transport, executable CRM/ledger targets, and
 > credential-safe five-provider model routing and deterministic evaluation
-> harness are implemented. Production still requires
-> the sidecar composition root, container isolation, and network policy that
-> makes the sidecar the agent's only egress route.
+> harness are implemented. The sidecar runs as a program of its own
+> ([`docs/run-the-sidecar.md`](docs/run-the-sidecar.md)). Production still
+> requires container isolation, and network policy that makes the sidecar the
+> agent's only egress route.
 
 ## Architecture
 
@@ -430,12 +431,17 @@ cbrain/
 │   ├── privatevault_http.py
 │   ├── privatevault_claim.py
 │   ├── privatevault_execution.py
+│   ├── privatevault_closure.py
 │   └── privatevault_consumption.py
+├── deploy/
+│   ├── config.py
+│   └── sidecar.py
 ├── execution/
 │   ├── gateway.py
 │   ├── planner.py
 │   ├── authorize_client.py
 │   ├── transport.py
+│   ├── approval.py
 │   ├── sidecar.py
 │   ├── tls.py
 │   └── spki_cli.py
@@ -499,7 +505,7 @@ AGENTS.md
 
 ## Remaining Work
 
-1. Add the sidecar composition root and production configuration schema
+1. Let the person who approves read and sign the question on a phone
 2. Build separate agent, control-plane, sidecar, CRM simulator, and ledger
    simulator containers
 3. Enforce network policy so the agent can reach only PrivateVault and the

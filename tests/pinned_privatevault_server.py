@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -114,26 +115,39 @@ class TestClientTransport:
         return [path for path, _ in self.calls]
 
 
-@contextmanager
-def pinned_privatevault_server(
+@dataclass(frozen=True, slots=True)
+class ServerSettings:
+    """The files are written; these are the variables that name them."""
+
+    environment: Mapping[str, str]
+    keyring: ServerKeyring
+    api_keys: Mapping[str, str]
+    presenters: Mapping[str, str]
+
+
+def write_settings(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     *,
     organisation_id: str,
     grants: Mapping[str, tuple[str, ...]],
     blocked_capabilities: tuple[str, ...] = (),
+    review_capabilities: tuple[str, ...] = (),
     loop_events_required: bool = False,
     secure_profile: bool = False,
     operations: Sequence[Mapping[str, Any]] = (),
     approvers: Path | None = None,
-) -> Iterator[PinnedServer]:
-    """Start the pinned server with one full-scope API key per agent.
+    presenters: Mapping[str, str] | None = None,
+) -> ServerSettings:
+    """Write what an operator would, with one full-scope API key per agent.
 
     `grants` maps agent_id -> capabilities that agent is granted. Any other
     capability is not covered by a grant and the pinned engine answers
-    REQUIRE_APPROVAL. `blocked_capabilities` are written into a policy file
-    with outcome `block`. `approvers` is the bundle of who may approve.
+    REQUIRE_APPROVAL, or BLOCK in the secure profile. The policy file blocks
+    `blocked_capabilities` and sends `review_capabilities` to a person.
+    `approvers` is the bundle of who may approve.
+    `presenters` are the TLS keys of the agents, made up unless they are given.
     """
+    environment: dict[str, str] = {}
     keyring = ServerKeyring(
         execution=SigningKey.generate(),
         witness=SigningKey.generate(),
@@ -169,12 +183,16 @@ def pinned_privatevault_server(
                 "version": "1.0",
                 "policies": [
                     {
-                        "id": f"block-{index}",
+                        "id": f"{outcome}-{capability}",
                         "capability": capability,
-                        "outcome": "block",
-                        "reason": f"{capability} is blocked by policy",
+                        "outcome": outcome,
+                        "reason": f"{capability}: {outcome} by policy",
                     }
-                    for index, capability in enumerate(blocked_capabilities)
+                    for outcome, capabilities in {
+                        "block": blocked_capabilities,
+                        "require_approval": review_capabilities,
+                    }.items()
+                    for capability in capabilities
                 ],
             }
         ),
@@ -193,23 +211,20 @@ def pinned_privatevault_server(
     granted = sorted(
         {capability for capabilities in grants.values() for capability in capabilities}
     )
-    monkeypatch.setenv("PV_BASELINE_CAPABILITIES", ",".join(granted))
-    monkeypatch.setenv("PV_DB_PATH", str(tmp_path / "privatevault.db"))
-    monkeypatch.setenv("PV_API_KEYS_FILE", str(tmp_path / "keys.json"))
-    monkeypatch.setenv("PV_GRANTS_FILE", str(tmp_path / "grants.json"))
-    monkeypatch.setenv("PV_POLICY_FILE", str(tmp_path / "policy.json"))
-    monkeypatch.setenv(
-        "PV_EXECUTION_SIGNER_KEY", str(tmp_path / "execution-signer.key")
-    )
-    monkeypatch.setenv("PV_TRUST_BUNDLE", str(tmp_path / "trust-bundle.json"))
-    monkeypatch.delenv("PV_ALLOW_NO_AUTH", raising=False)
-    monkeypatch.delenv("PV_APPROVER_TRUST_BUNDLE", raising=False)
+    environment["PV_BASELINE_CAPABILITIES"] = ",".join(granted)
+    environment["PV_DB_PATH"] = str(tmp_path / "privatevault.db")
+    environment["PV_API_KEYS_FILE"] = str(tmp_path / "keys.json")
+    environment["PV_GRANTS_FILE"] = str(tmp_path / "grants.json")
+    environment["PV_POLICY_FILE"] = str(tmp_path / "policy.json")
+    environment["PV_EXECUTION_SIGNER_KEY"] = str(tmp_path / "execution-signer.key")
+    environment["PV_TRUST_BUNDLE"] = str(tmp_path / "trust-bundle.json")
     if approvers is not None:
-        monkeypatch.setenv("PV_APPROVER_TRUST_BUNDLE", str(approvers))
-    presenters = {
-        agent_id: "sha256:" + hashlib.sha256(agent_id.encode()).hexdigest()
-        for agent_id in (grants if secure_profile else ())
-    }
+        environment["PV_APPROVER_TRUST_BUNDLE"] = str(approvers)
+    if presenters is None:
+        presenters = {
+            agent_id: "sha256:" + hashlib.sha256(agent_id.encode()).hexdigest()
+            for agent_id in (grants if secure_profile else ())
+        }
     if secure_profile:
         from agent_dna.signer_python import ReceiptSigner
 
@@ -223,17 +238,19 @@ def pinned_privatevault_server(
             ),
             encoding="utf-8",
         )
-        monkeypatch.setenv("PV_PRESENTER_BUNDLE", str(tmp_path / "presenters.json"))
+        environment["PV_PRESENTER_BUNDLE"] = str(tmp_path / "presenters.json")
         (tmp_path / "operations.json").write_text(
             json.dumps({"spec": "pv-operations/0.1", "operations": list(operations)}),
             encoding="utf-8",
         )
-        monkeypatch.setenv("PV_OPERATIONS_FILE", str(tmp_path / "operations.json"))
+        environment["PV_OPERATIONS_FILE"] = str(tmp_path / "operations.json")
 
         receipt_seed = "ab" * 32
         receipt = ReceiptSigner(seed_hex=receipt_seed)
-        monkeypatch.setenv("PV_RECEIPT_SIGNING_KEY", receipt_seed)
-        monkeypatch.setenv("PV_TRUSTED_PUBLIC_KEYS", receipt.public_key)
+        environment["PV_RECEIPT_SIGNING_KEY"] = receipt_seed
+        environment["PV_TRUSTED_PUBLIC_KEYS"] = receipt.public_key
+        # The server's own witness. The sidecar's is keyring.witness.
+        server_witness = SigningKey.generate()
         execution_trust = {
             "spec": authority_v01.TRUST_SPEC,
             "canonicalization": authority_v01.CANONICALIZATION,
@@ -252,7 +269,7 @@ def pinned_privatevault_server(
                     "key_id": "witness-signer-01",
                     "principal": f"dispatcher@{organisation_id}",
                     "algorithm": "ed25519",
-                    "public_key": authority_v01.encode_public_key(keyring.witness),
+                    "public_key": authority_v01.encode_public_key(server_witness),
                     "usages": ["dispatch_witness_signer", "closure_signer"],
                 },
             ],
@@ -260,28 +277,31 @@ def pinned_privatevault_server(
         (tmp_path / "execution-trust.json").write_text(
             json.dumps(execution_trust), encoding="utf-8"
         )
-        (tmp_path / "dispatch-witness.key").write_bytes(bytes(keyring.witness))
-        monkeypatch.setenv(
-            "PV_EXECUTION_TRUST_BUNDLE_FILE",
-            str(tmp_path / "execution-trust.json"),
+        (tmp_path / "dispatch-witness.key").write_bytes(bytes(server_witness))
+        environment["PV_EXECUTION_TRUST_BUNDLE_FILE"] = str(
+            tmp_path / "execution-trust.json"
         )
-        monkeypatch.setenv(
-            "PV_DISPATCH_WITNESS_KEY",
-            str(tmp_path / "dispatch-witness.key"),
-        )
-        monkeypatch.setenv("PV_SECURE_PROFILE", "1")
-    else:
-        monkeypatch.delenv("PV_PRESENTER_BUNDLE", raising=False)
-        monkeypatch.delenv("PV_OPERATIONS_FILE", raising=False)
-        monkeypatch.delenv("PV_SECURE_PROFILE", raising=False)
-        monkeypatch.delenv("PV_RECEIPT_SIGNING_KEY", raising=False)
-        monkeypatch.delenv("PV_TRUSTED_PUBLIC_KEYS", raising=False)
-        monkeypatch.delenv("PV_EXECUTION_TRUST_BUNDLE_FILE", raising=False)
-        monkeypatch.delenv("PV_DISPATCH_WITNESS_KEY", raising=False)
+        environment["PV_DISPATCH_WITNESS_KEY"] = str(tmp_path / "dispatch-witness.key")
+        environment["PV_SECURE_PROFILE"] = "1"
     if loop_events_required or secure_profile:
-        monkeypatch.setenv("PV_LOOP_EVENTS_REQUIRED", "1")
-    else:
-        monkeypatch.delenv("PV_LOOP_EVENTS_REQUIRED", raising=False)
+        environment["PV_LOOP_EVENTS_REQUIRED"] = "1"
+    return ServerSettings(environment, keyring, api_keys, presenters)
+
+
+@contextmanager
+def pinned_privatevault_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    organisation_id: str,
+    **settings: Any,
+) -> Iterator[PinnedServer]:
+    """The pinned server in this process. `settings` are those of `write_settings`."""
+    written = write_settings(tmp_path, organisation_id=organisation_id, **settings)
+    for name in [name for name in os.environ if name.startswith("PV_")]:
+        monkeypatch.delenv(name)
+    for name, value in written.environment.items():
+        monkeypatch.setenv(name, value)
 
     import api.server as server
 
@@ -293,10 +313,10 @@ def pinned_privatevault_server(
         yield PinnedServer(
             client=client,
             server=server,
-            keyring=keyring,
+            keyring=written.keyring,
             organisation_id=organisation_id,
-            api_keys=api_keys,
-            presenters=presenters,
+            api_keys=written.api_keys,
+            presenters=written.presenters,
         )
 
     server._pv_signer_cache.clear()
@@ -307,4 +327,5 @@ __all__ = [
     "ServerKeyring",
     "TestClientTransport",
     "pinned_privatevault_server",
+    "write_settings",
 ]

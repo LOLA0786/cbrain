@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import suppress
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 
@@ -176,6 +178,70 @@ class PostgresAuthorizationConsumptionStore:
         try:
             return self._connection_factory()
         except Exception as exc:
+            raise AuthorizationConsumptionError(
+                "authorization consumption database unavailable"
+            ) from exc
+
+
+_SQLITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS used_authorizations (
+    organisation_id TEXT NOT NULL,
+    execution_authorization_id TEXT NOT NULL,
+    authorization_digest TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL,
+    claimed_at TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, execution_authorization_id)
+)
+"""
+
+
+class SqliteAuthorizationConsumptionStore:
+    """Single-use ledger in one file, for one sidecar. The file must outlive a
+    restart: what it forgets can be used again until the permit expires."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._path = Path(path)
+        self._path.touch(mode=0o600)
+        with self._connect() as db:
+            db.execute(_SQLITE_SCHEMA)
+
+    def is_consumed(self, authorization: AuthorizationUse) -> bool:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM used_authorizations WHERE (organisation_id=? AND"
+                " execution_authorization_id=?) OR authorization_digest=?",
+                (
+                    authorization.organisation_id,
+                    authorization.execution_authorization_id,
+                    authorization.authorization_digest,
+                ),
+            ).fetchone()
+        return row is not None
+
+    def claim_once(self, authorization: AuthorizationUse) -> bool:
+        with self._connect() as db:
+            claimed = db.execute(
+                "INSERT INTO used_authorizations VALUES (?,?,?,?,?)"
+                " ON CONFLICT DO NOTHING",
+                (
+                    authorization.organisation_id,
+                    authorization.execution_authorization_id,
+                    authorization.authorization_digest,
+                    authorization.request_id,
+                    authorization.claimed_at,
+                ),
+            )
+            return claimed.rowcount == 1
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Each statement commits by itself, on disk, before it returns."""
+        try:
+            db = sqlite3.connect(self._path, isolation_level=None, timeout=5.0)
+            with closing(db):
+                db.execute("PRAGMA synchronous=FULL")
+                yield db
+        except sqlite3.Error as exc:
             raise AuthorizationConsumptionError(
                 "authorization consumption database unavailable"
             ) from exc
