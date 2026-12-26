@@ -1,0 +1,70 @@
+# The approval desk
+
+A person approves on their phone, with their fingerprint. Until then nothing happens.
+
+```text
+agent ──▶ gateway ──▶ PrivateVault: "a person must approve"
+             │
+             ▼
+        question (SQLite) ◀── cbrain-desk ◀──▶ phone: reads, fingerprint, signs
+             │
+             ▼
+gateway ──▶ PrivateVault checks the signature ──▶ permit ──▶ cbrain-sidecar ──▶ target
+```
+
+## Whose key it is
+
+The phone's passkey and a fingerprint give a secret (the WebAuthn `prf` extension).
+From it the page makes the person's Ed25519 key, signs one approval, and forgets it.
+The desk knows the public half only, and PrivateVault verifies the signature as it is.
+
+Before the fingerprint, the phone checks that the paper it is to sign holds the action
+and the text that it showed. The values on the screen come from the action itself.
+
+## Set it up
+
+```bash
+uv sync --extra desk
+cbrain-desk init    /etc/cbrain/desk.json
+cbrain-desk serve   /etc/cbrain/desk.json     # keep it running, as a service
+cbrain-desk invite  /etc/cbrain/desk.json owner@company.example "Mr Sharma"
+#   open the link on the phone; it shows a number
+cbrain-desk confirm /etc/cbrain/desk.json owner@company.example "4796 4813"
+#   start PrivateVault with PV_APPROVER_TRUST_BUNDLE=<folder>/approvers.json
+```
+
+Start from `deploy/desk.example.json` and `deploy/wording.example.json`. Compare the
+number in person or on a call to a number you know. Not over the chat that carried the
+link.
+
+- `root.key` in the desk's folder says who may approve. The desk does not need it to
+  serve. Move it off the machine, and give it with `--root-key` when you add a phone.
+- A phone needs an https address. Without `tls` in the configuration the desk listens on
+  its own machine only, behind a proxy that has it.
+- `wording` is what the person reads, in Hinglish, Hindi and English. `{minutes:duration}`
+  and `{paise:rupees}` say numbers the way people do. Every parameter is listed under
+  it, whether the words mention it or not.
+- `notify` posts "a question waits" and the link to one address, such as a Telegram bot.
+  It says nothing of the question.
+- A lost phone: `cbrain-desk remove`. The desk refuses it at once, PrivateVault after
+  its next start.
+
+The program that holds the gateway calls `run_approved(runtime, approvals)` every second
+or so. An approval is good for five minutes.
+
+## Try it
+
+`python tests/phone_demo.py` runs all of it on one computer, with a stand-in for the
+accounts.
+
+## Limits
+
+- Tested in Chromium with a simulated fingerprint sensor
+  (`tests/test_desk_browser.py`). Not yet on a real iPhone or Android phone. A phone
+  whose passkeys lack `prf` is told that it will not work.
+- **Whoever controls the desk's server controls the page.** They could change the text,
+  or a page of theirs could keep the key the next time a finger is on the sensor. Run
+  it on a machine of its own, away from the agents.
+- What "the agent saw" is the agent's word. The page says so.
+- One yes is enough. PrivateVault's rule of two approvers is not offered here.
+- One desk process. A restart ends the logins.

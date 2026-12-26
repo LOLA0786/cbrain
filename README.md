@@ -93,6 +93,9 @@ main
 - PrivateVault checks the signature, who signed, the arguments and the time, and
   takes each approval once. CBrain decides none of this
 - An action whose outcome is unknown is not asked for or run again
+- `cbrain-desk` is the page for it: the owner reads the question in Hinglish,
+  Hindi or English and signs with a fingerprint
+  ([`docs/approval-desk.md`](docs/approval-desk.md))
 
 ### Exact-Byte Dispatch Contract
 
@@ -389,6 +392,7 @@ Optional dependency groups:
 ```bash
 uv sync --extra frameworks
 uv sync --extra privatevault
+uv sync --extra desk
 uv sync --extra crewai
 ```
 
@@ -434,8 +438,12 @@ cbrain/
 │   ├── privatevault_closure.py
 │   └── privatevault_consumption.py
 ├── deploy/
-│   ├── config.py
+│   ├── config.py / strict.py
 │   └── sidecar.py
+├── desk/
+│   ├── app.py / cli.py / notify.py
+│   ├── people.py / wording.py
+│   └── static/
 ├── execution/
 │   ├── gateway.py
 │   ├── planner.py
@@ -505,7 +513,8 @@ AGENTS.md
 
 ## Remaining Work
 
-1. Let the person who approves read and sign the question on a phone
+1. Read-only connectors for payments: Tally, Zoho Books, RazorpayX and the
+   payment files of net banking
 2. Build separate agent, control-plane, sidecar, CRM simulator, and ledger
    simulator containers
 3. Enforce network policy so the agent can reach only PrivateVault and the

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -203,7 +203,14 @@ def process(
 
 
 class World:
-    def __init__(self, folder: Path) -> None:
+    """`approvers` is the bundle of who may approve. Without it, `sign` is."""
+
+    def __init__(
+        self,
+        folder: Path,
+        approvers: Path | None = None,
+        parameters: Mapping[str, Any] = ARGUMENTS,
+    ) -> None:
         self.folder = folder
         self.certificates = Certificates(folder)
         self.accounts = Accounts(self.certificates.server("accounts"))
@@ -214,7 +221,8 @@ class World:
             organisation_id=ORG,
             grants={AGENT: (HOLD,)},
             review_capabilities=(HOLD,),
-            approvers=signer.init_approvers(self.owner, f"mr-sharma@{ORG}"),
+            approvers=approvers
+            or signer.init_approvers(self.owner, f"mr-sharma@{ORG}"),
             secure_profile=True,
             presenters={AGENT: self.presenter(AGENT)},
             operations=[
@@ -245,8 +253,8 @@ class World:
                     peer_identity=peer_identity_from_der_certificate(
                         accounts.public_bytes(serialization.Encoding.DER)
                     ),
-                    allowed_parameters=tuple(ARGUMENTS),
-                    required_parameters=tuple(ARGUMENTS),
+                    allowed_parameters=tuple(parameters),
+                    required_parameters=tuple(parameters),
                 )
             },
             subject_principal=f"{AGENT}@{ORG}",
