@@ -1,0 +1,45 @@
+{
+  "organisation_id": "company.example",
+  "agent_id": "payment-rakshak",
+  "privatevault": {
+    "address": "https://privatevault.internal.example:8000",
+    "key_environment_variable": "PV_API_KEY",
+    "ca": "/run/tls/ca.pem"
+  },
+  "sidecar": {
+    "address": "https://sidecar.internal.example:8443",
+    "ca": "/run/tls/ca.pem",
+    "certificate": "/run/tls/payment-rakshak.pem",
+    "key": "/run/tls/payment-rakshak.key",
+    "witness_component_id": "sidecar",
+    "witness_key_id": "witness-signer-01"
+  },
+  "approvals": "/var/lib/cbrain/approvals.db",
+  "question_minutes": 720,
+  "routes": {
+    "payments.vendor.accept_account": {
+      "destination": "vendor-book",
+      "operation": "POST /v1/accounts",
+      "credential_audience": "vendor-book",
+      "peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "parameters": [
+        "vendor_id",
+        "vendor_name",
+        "ifsc",
+        "account"
+      ]
+    },
+    "payments.vendor.accept_vendor": {
+      "destination": "vendor-book",
+      "operation": "POST /v1/accounts",
+      "credential_audience": "vendor-book",
+      "peer_identity": "tls-spki-sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "parameters": [
+        "vendor_id",
+        "vendor_name",
+        "ifsc",
+        "account"
+      ]
+    }
+  }
+}

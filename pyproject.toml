@@ -17,6 +17,8 @@ cbrain-knowledge = "cbrain.knowledge_cli:main"
 cbrain-spki = "cbrain.execution.spki_cli:main"
 cbrain-sidecar = "cbrain.deploy.sidecar:main"
 cbrain-desk = "cbrain.desk.cli:main"
+cbrain-payments = "cbrain.payments.cli:main"
+cbrain-vendor-book = "cbrain.payments.book_cli:main"
 cbrain-computer-worker = "cbrain.computer_use.cli:main"
 
 [project.optional-dependencies]

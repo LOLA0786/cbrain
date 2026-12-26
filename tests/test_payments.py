@@ -1,0 +1,471 @@
+"""Payment files, Tally's answer and the vendor book, each by itself."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cbrain.deploy.config import ConfigurationError
+from cbrain.payments.accounts import Account, Claim, PaymentDataError, same_name
+from cbrain.payments.book import Book, create_app, read_list, write_list
+from cbrain.payments.check import Finding, Hint, Vendor, check, vendor_id_for
+from cbrain.payments.layouts import Layouts, describe
+from cbrain.payments.tally import Tally, fields, ledgers
+
+ROOT = Path(__file__).resolve().parents[1]
+LAYOUTS = json.loads((ROOT / "deploy/bank-layouts.example.json").read_text("utf-8"))
+NAME = "example-no-real-bank"
+HEADER = ",".join(LAYOUTS[NAME]["columns"])
+GUPTA = Account("HDFC0001234", "50100011112222")
+OTHER = Account("WXYZ0004321", "000405060708")
+
+
+def line(
+    name: str = "Gupta Traders",
+    number: str = GUPTA.number,
+    ifsc: str = GUPTA.ifsc,
+    amount: str = "125000.50",
+    date: str = "26/12/2026",
+    kind: str = "NEFT",
+    remarks: str = "INV 881",
+) -> str:
+    return f"{kind},{name},{number},{ifsc},{amount},{date},{remarks},a@b.example"
+
+
+def payment_file(*lines: str, header: str = HEADER, end: str = "\n") -> bytes:
+    return (end.join([header, *lines]) + end).encode()
+
+
+def read(content: bytes, layouts: Any = LAYOUTS, name: str | None = None):
+    return Layouts(layouts).read(content, name)
+
+
+# ---------------------------------------------------------------- payment files
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+@pytest.mark.parametrize("mark", [b"", b"\xef\xbb\xbf"])
+def test_a_file_of_a_known_layout_is_read(end, mark):
+    name, claims = read(mark + payment_file(line(), line(amount="7"), end=end))
+    assert name == NAME
+    assert claims[0] == Claim("line 2", "Gupta Traders", GUPTA, 12500050, "INV 881")
+    assert claims[1].paise == 700
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        HEADER.replace("Account Number", "Account No"),
+        HEADER.replace("Account Number,IFSC", "IFSC,Account Number"),
+        HEADER + ",Extra",
+        HEADER.rsplit(",", 1)[0],
+        HEADER.lower(),
+        HEADER.replace(",", ";"),
+        "",
+    ],
+)
+def test_a_header_that_is_not_exactly_known_is_refused(header):
+    with pytest.raises(PaymentDataError, match="nothing in it was checked"):
+        read(payment_file(line(), header=header))
+
+
+@pytest.mark.parametrize(
+    ("content", "complaint"),
+    [
+        (b"PK\x03\x04rest", "an Excel file"),
+        (b"\xd0\xcf\x11\xe0rest", "an old Excel file"),
+        (b"%PDF-1.7", "a PDF"),
+        (b"", "no layout knows"),
+        (b"\xff\xfe\x00", "no layout knows"),
+    ],
+)
+def test_what_is_no_text_file_is_named(content, complaint):
+    with pytest.raises(PaymentDataError, match=complaint):
+        read(content)
+
+
+@pytest.mark.parametrize(
+    ("changed", "complaint"),
+    [
+        ({"number": "5.01E+13"}, "Excel has rounded"),
+        ({"number": "5.01000111122E+13"}, "Excel has rounded"),
+        ({"number": "५०१०००१११२२२२"}, "not an account number"),
+        ({"number": "12345678"}, "not an account number"),
+        ({"number": "1234567890123456789"}, "not an account number"),
+        ({"number": "50100011112222.0"}, "not an account number"),
+        ({"number": "'50100011112222"}, "not an account number"),
+        ({"ifsc": "HDFC1001234"}, "not an IFSC"),
+        ({"ifsc": ""}, "not an IFSC"),
+        ({"amount": "1E5"}, "amount"),
+        ({"amount": "-5"}, "amount"),
+        ({"amount": "0.00"}, "zero"),
+        ({"amount": "12.345"}, "amount"),
+        ({"amount": ""}, "amount"),
+        ({"date": "12/26/2026"}, "date"),
+        ({"date": "2026-12-26"}, "date"),
+        ({"kind": "RTGS"}, "only 'NEFT' is known"),
+        ({"name": " "}, "name is empty"),
+        ({"name": "Gupta\u200b Traders"}, "U\\+200B"),
+        ({"name": "=cmd()"}, "formula"),
+        ({"remarks": "a,b"}, "9 columns"),
+        ({"name": '"Gupta Traders"'}, "has quotes"),
+    ],
+)
+def test_a_cell_that_is_not_certain_stops_the_file(changed, complaint):
+    with pytest.raises(PaymentDataError, match=complaint):
+        read(payment_file(line(), line(**changed)), name=NAME)
+
+
+def test_all_bad_lines_are_told_at_once():
+    bad = payment_file(line(), line(amount="x"), line(ifsc="x"))
+    with pytest.raises(PaymentDataError, match="(?s)line 3: .*line 4: "):
+        read(bad)
+    with pytest.raises(PaymentDataError, match="and 30 more"):
+        read(payment_file(*[line(amount="x")] * 50))
+
+
+def test_a_file_without_payments_is_no_good_file():
+    with pytest.raises(PaymentDataError, match="no payment"):
+        read(payment_file())
+
+
+def test_quotes_count_only_where_the_bank_reads_them():
+    layout = LAYOUTS[NAME] | {"quotes": True}
+    _, (claim,) = read(payment_file(line(name='"Gupta, Traders"')), {NAME: layout})
+    assert claim.name == "Gupta, Traders"
+    with pytest.raises(PaymentDataError, match="more than one line"):
+        read(payment_file(line(name='"Gupta\nTraders"')), {NAME: layout})
+
+
+def test_a_file_without_a_header_needs_its_layout_named():
+    layouts = {"bare": LAYOUTS[NAME] | {"has_header": False}}
+    content = (line() + "\n").encode()
+    with pytest.raises(PaymentDataError, match="nothing in it was checked"):
+        read(content, layouts)
+    name, (claim,) = read(content, layouts, "bare")
+    assert (name, claim.where) == ("bare", "line 1")
+    with pytest.raises(PaymentDataError, match="no layout has the name"):
+        read(content, layouts, "another")
+
+
+@pytest.mark.parametrize(
+    ("change", "complaint"),
+    [
+        ({"unused": []}, "Look at: Email"),
+        ({"unused": ["Email", "IFSC"]}, "Look at: IFSC"),
+        ({"unused": ["Email", "Nothing"]}, "Look at: Nothing"),
+        ({"columns": ["A", "A"]}, "different names"),
+        ({"delimiter": ","}, "delimiter"),
+        ({"encoding": "latin-1"}, "encoding"),
+        ({"has_header": "yes"}, "has_header"),
+        ({"quotes": 1}, "quotes"),
+        ({"guess": True}, "unknown guess"),
+    ],
+)
+def test_a_layout_explains_every_column(change, complaint):
+    with pytest.raises(ConfigurationError, match=complaint):
+        Layouts({NAME: LAYOUTS[NAME] | change})
+
+
+def test_two_layouts_cannot_claim_the_same_file():
+    with pytest.raises(ConfigurationError, match="the same header"):
+        Layouts({NAME: LAYOUTS[NAME], "twin": LAYOUTS[NAME]})
+    with pytest.raises(ConfigurationError, match="no bank layout"):
+        Layouts({})
+
+
+def test_the_start_for_a_new_layout_guesses_nothing(tmp_path):
+    template = tmp_path / "template.csv"
+    template.write_bytes(payment_file())
+    start = describe(template)
+    assert start["columns"] == LAYOUTS[NAME]["columns"]
+    assert set(start["fields"].values()) == {""}
+    with pytest.raises(ConfigurationError):
+        Layouts({"new": start})
+
+
+# --------------------------------------------------------------- the comparison
+
+VENDORS = [
+    Vendor("V-1", "Gupta Traders", (GUPTA,)),
+    Vendor("V-2", "Verma Steel", (OTHER,)),
+]
+
+
+def claim(name: str, account: Account, paise: int | None = 100, ref="") -> Claim:
+    return Claim("line 2", name, account, paise, ref)
+
+
+@pytest.mark.parametrize(
+    ("asked", "finding", "vendor", "hint"),
+    [
+        (claim("M/s. GUPTA  TRADERS", GUPTA), Finding.KNOWN, "V-1", None),
+        # The bank looks at the number only, and so does this.
+        (claim("Gupta Traders", OTHER), Finding.KNOWN, "V-2", Hint.OTHER_NAME),
+        (
+            claim("Gupta Traders", Account("ICIC0000001", "123456789")),
+            Finding.CHANGED,
+            "V-1",
+            None,
+        ),
+        (
+            claim("Gupta Traders", Account("HDFC0009999", GUPTA.number)),
+            Finding.CHANGED,
+            "V-1",
+            Hint.IFSC_ONLY,
+        ),
+        (
+            claim("Verma Steel", Account(OTHER.ifsc, "405060708")),
+            Finding.CHANGED,
+            "V-2",
+            Hint.ZEROS_LOST,
+        ),
+        (
+            claim("Gupta Trader", Account("ICIC0000001", "123456789")),
+            Finding.NEW,
+            "V-1",
+            Hint.LOOKS_LIKE,
+        ),
+        (
+            claim("Somebody Else", Account("ICIC0000001", "123456789")),
+            Finding.NEW,
+            None,
+            None,
+        ),
+    ],
+)
+def test_only_a_known_account_passes(asked, finding, vendor, hint):
+    (result,) = check([asked], VENDORS)
+    assert (result.finding, result.hint) == (finding, hint)
+    assert (result.vendor.vendor_id if result.vendor else None) == vendor
+    assert result.stops is (finding is not Finding.KNOWN)
+
+
+def test_letters_that_only_look_the_same_are_another_name():
+    cyrillic = claim("Guptа Traders", Account("ICIC0000001", "123456789"))
+    (result,) = check([cyrillic], VENDORS)
+    assert (result.finding, result.hint) == (Finding.NEW, Hint.LOOKS_LIKE)
+    assert same_name("गुप्ता  ट्रेडर्स") != same_name("गुप्ता स्टील")
+
+
+def test_the_same_payment_twice_stops():
+    results = check(
+        [
+            claim("Gupta Traders", GUPTA, ref="INV 1"),
+            claim("Gupta Traders", GUPTA, ref="INV 2"),
+            claim("Gupta Traders", GUPTA, ref="INV 1"),
+        ],
+        VENDORS,
+    )
+    assert [r.finding for r in results] == ["KNOWN", "KNOWN", "TWICE"]
+
+
+def test_two_vendors_of_one_name_are_not_mixed_up():
+    third = Vendor("V-3", "GUPTA TRADERS", (Account("AAAA0000000", "999999999"),))
+    twins = [*VENDORS, third]
+    (result,) = check([claim("Gupta Traders", Account("ICIC0000001", "1" * 9))], twins)
+    assert (result.finding, result.hint) == (Finding.NEW, Hint.SAME_NAMES)
+
+
+# ------------------------------------------------------------------------ Tally
+
+
+def ledger(name: str, *accounts: tuple[str, str]) -> str:
+    details = "".join(
+        f"<PAYMENTDETAILS.LIST><IFSCODE>{ifsc}</IFSCODE><ACCOUNTNUMBER>{number}"
+        "</ACCOUNTNUMBER></PAYMENTDETAILS.LIST>"
+        for ifsc, number in accounts
+    )
+    return f'<LEDGER NAME="{name}" RESERVEDNAME="">{details}</LEDGER>'
+
+
+def tally_answer(*ledgers: str) -> bytes:
+    body = "".join(ledgers)
+    return (
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DATA>"
+        f"<COLLECTION>{body}</COLLECTION></DATA></BODY></ENVELOPE>"
+    ).encode()
+
+
+def test_tallys_vendors_are_read():
+    answer = tally_answer(
+        ledger("Gupta Traders", (GUPTA.ifsc, f" {GUPTA.number} ")),
+        ledger("Cash &amp; Carry", ("", "")),
+        ledger("Verma&#4; Steel", ("wxyz0004321", OTHER.number)),
+        ledger("Broken", ("WXYZ0004321", "4.05E+08")),
+    )
+    found = ledgers(answer)
+    assert found.vendors == 4
+    assert [(c.name, c.account) for c in found.claims] == [
+        ("Gupta Traders", GUPTA),
+        ("Verma Steel", OTHER),
+    ]
+    (problem,) = found.problems
+    assert "Broken" in problem and "Excel" in problem
+    sixteen = '<?xml version="1.0" encoding="UTF-16"?>' + answer.decode()
+    assert ledgers(sixteen.encode("utf-16")) == found
+
+
+@pytest.mark.parametrize(
+    ("answer", "complaint"),
+    [
+        (tally_answer(), "sent no vendor"),
+        (b"<RESPONSE>Could not find Company 'X'!</RESPONSE>", "Could not find Company"),
+        (tally_answer(ledger("Gupta Traders")), "no bank account that can be read"),
+        (b"<ENVELOPE><LEDGER", "damaged"),
+        (b"", "damaged"),
+        (b'<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>', "entities"),
+    ],
+)
+def test_an_answer_without_accounts_is_never_nothing_changed(answer, complaint):
+    with pytest.raises(PaymentDataError, match=complaint):
+        ledgers(answer)
+
+
+def test_the_fields_are_told_without_their_values():
+    counts = fields(tally_answer(ledger("Gupta Traders", (GUPTA.ifsc, GUPTA.number))))
+    assert counts["ENVELOPE/BODY/DATA/COLLECTION/LEDGER"] == 1
+    assert GUPTA.number not in json.dumps(counts) and "Gupta" not in json.dumps(counts)
+
+
+def test_tally_is_only_asked_and_never_told():
+    asked: list[bytes] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            asked.append(self.rfile.read(int(self.headers["Content-Length"])))
+            answer = tally_answer(ledger("Gupta Traders", (GUPTA.ifsc, GUPTA.number)))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_port}"
+    try:
+        company = "Sharma & Sons</SVCURRENTCOMPANY>"
+        assert ledgers(Tally(address, company).export()).vendors == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    (question,) = asked
+    assert b"<TALLYREQUEST>Export</TALLYREQUEST>" in question
+    assert b"Import" not in question
+    assert b"Sharma &amp; Sons&lt;/SVCURRENTCOMPANY&gt;" in question
+    with pytest.raises(PaymentDataError, match="does not answer"):
+        Tally(address, company, timeout_seconds=1).export()
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["http://203.0.113.9:9000", "http://tally.example:9000", "https://localhost:9000"]
+    + [
+        "http://localhost:9000/import",
+        "http://169.254.169.254:80",
+        "http://[::1]:9000",
+    ],
+)
+def test_tally_is_asked_in_the_office_only(address):
+    with pytest.raises(ValueError):
+        Tally(address, "Sharma Steel")
+
+
+# ---------------------------------------------------------------- the vendor book
+
+
+@pytest.fixture()
+def book(tmp_path):
+    book = Book(tmp_path / "book.db")
+    assert book.learn([claim("Gupta Traders", GUPTA), claim("Old Gupta", GUPTA)]) == 1
+    return book
+
+
+def test_the_book_learns_once(book):
+    with pytest.raises(PaymentDataError, match="has vendors already"):
+        book.learn([claim("Thief", OTHER)])
+    (vendor,) = book.vendors()
+    assert vendor == Vendor(vendor_id_for("Gupta Traders"), "Gupta Traders", (GUPTA,))
+
+
+def test_an_empty_list_teaches_nothing(tmp_path):
+    with pytest.raises(PaymentDataError, match="no account to learn"):
+        Book(tmp_path / "empty.db").learn([])
+
+
+def test_an_account_stays_with_its_vendor(book):
+    vendor_id = vendor_id_for("Gupta Traders")
+    assert book.accept(vendor_id, "Gupta Traders", OTHER) is True
+    assert book.accept(vendor_id, "Gupta Traders", OTHER) is False
+    with pytest.raises(PaymentDataError, match="another vendor"):
+        book.accept("V-9", "Thief", OTHER)
+    (vendor,) = book.vendors()
+    assert vendor.accounts == (GUPTA, OTHER)
+
+
+def test_the_two_tokens_open_two_doors(book):
+    testclient = pytest.importorskip("starlette.testclient")
+    read_token, write_token = "r" * 32, "w" * 32
+    app = create_app(book, read_token=read_token, write_token=write_token)
+    http = testclient.TestClient(app)
+    body = {
+        "vendor_id": "V-9",
+        "vendor_name": "Verma Steel",
+        "ifsc": OTHER.ifsc,
+        "account": OTHER.number,
+    }
+
+    def call(method: str, path: str, token: str, **more: Any) -> Any:
+        headers = {"Authorization": f"Bearer {token}"}
+        return http.request(method, path, headers=headers, **more)
+
+    for token in ("", write_token, read_token + "x"):
+        assert call("GET", "/v1/vendors", token).status_code == 401
+    for token in ("", read_token):
+        assert call("POST", "/v1/accounts", token, json=body).status_code == 401
+    assert len(call("GET", "/v1/vendors", read_token).json()["vendors"]) == 1
+
+    for wrong in (
+        {},
+        [],
+        body | {"extra": "x"},
+        body | {"account": 405060708},
+        body | {"account": "4.05E+08"},
+        body | {"ifsc": "x"},
+        body | {"vendor_name": "\u202e"},
+    ):
+        answer = call("POST", "/v1/accounts", write_token, json=wrong)
+        assert answer.status_code == 422, wrong
+    big = "x" * 9000
+    assert call("POST", "/v1/accounts", write_token, content=big).status_code == 413
+    assert call("POST", "/v1/accounts", write_token, json=body).json() == {
+        "added": True
+    }
+    assert len(book.vendors()) == 2
+    for pair in ((read_token, read_token), ("short", write_token)):
+        with pytest.raises(ValueError):
+            create_app(book, read_token=pair[0], write_token=pair[1])
+
+
+def test_the_list_that_a_person_looks_through():
+    text = write_list([claim("Gupta, Traders", GUPTA), claim("Verma Steel", OTHER)])
+    assert text.splitlines()[0] == "vendor,ifsc,account"
+    assert [c.name for c in read_list(text.encode())] == [
+        "Gupta, Traders",
+        "Verma Steel",
+    ]
+    for bad in (
+        b"name,ifsc,account\n",
+        b"vendor,ifsc,account\nGupta,HDFC0001234\n",
+        b"vendor,ifsc,account\nGupta,HDFC0001234,5.01E+13\n",
+        b"\xff",
+    ):
+        with pytest.raises(PaymentDataError):
+            read_list(bad)

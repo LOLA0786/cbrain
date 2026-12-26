@@ -1,0 +1,19 @@
+{
+  "example-no-real-bank": {
+    "delimiter": "comma",
+    "encoding": "utf-8",
+    "has_header": true,
+    "columns": ["Payment Type", "Beneficiary Name", "Account Number", "IFSC", "Amount", "Payment Date", "Remarks", "Email"],
+    "fields": {
+      "name": "Beneficiary Name",
+      "account": "Account Number",
+      "ifsc": "IFSC",
+      "amount": "Amount",
+      "date": "Payment Date",
+      "reference": "Remarks"
+    },
+    "date_format": "%d/%m/%Y",
+    "fixed": { "Payment Type": "NEFT" },
+    "unused": ["Email"]
+  }
+}

@@ -28,6 +28,8 @@ Evidence levels:
 | Uncertain PO create reconciles by business key; no blind resubmit | `reference-target` | `tests/test_governed_po_idempotency.py` |
 | Unapproved REVIEW never mints or executes | `real-server` | `tests/test_privatevault_http_contract.py::test_unapproved_review_cannot_mint_and_never_calls_authorize` |
 | An action that needs a person runs only with their signed approval of exactly its arguments, and at most once | `real-server` | `tests/test_owner_approval.py` |
+| A payment file is ready only if its layout is known exactly and every account in it is in the vendor book | `independent-process` | `tests/test_payments_process.py`, `tests/test_payments.py` |
+| Only the owner's signed yes adds an account to the vendor book after the first list; the check itself cannot | `independent-process` | `tests/test_payments_process.py::test_the_check_cannot_write_into_the_book` |
 | The owner approves on a phone with a fingerprint; the server has no key that could approve, and the phone refuses a paper that differs from what it showed | `independent-process` (Chromium, simulated sensor) | `tests/test_desk_browser.py`, `tests/test_desk.py` |
 | From the approval to the target through `cbrain-sidecar`, over mutual TLS, with PrivateVault's secure profile; a used, stolen or changed permit is refused | `independent-process` | `tests/test_sidecar_process.py` |
 | When it is not known whether an approved action ran, it is not run again | `real-server` | `tests/test_owner_approval.py::test_an_action_that_may_have_run_is_not_run_again` |
@@ -46,6 +48,8 @@ Evidence levels:
 - “ERP / Oracle / SAP connected” without a live sandbox pin
 - “network isolated” without `ci-isolation` evidence
 - “production ready approvals” without durable REVIEW pins
+- “works with (a bank's name)”, “works with Tally” before a real file or a real Tally was read
+- “stops every payment”: a person can still type one into the bank's website
 - “works on iPhone / Android” before it ran on a real one
 - “we already beat Microsoft / Zenity on enforcement coverage”
 - “computer use dials the open web from the agent pod” (must be sidecar / worker)

@@ -28,6 +28,7 @@ class PrivateVaultHttpTransport:
         timeout_seconds: float = 5.0,
         max_response_bytes: int = 1_048_576,
         allow_insecure_localhost: bool = False,
+        ca_file: str | None = None,
     ) -> None:
         parsed = urlsplit(base_url)
         self._validate_base_url(
@@ -66,7 +67,7 @@ class PrivateVaultHttpTransport:
         self._headers_provider = headers_provider
         self._timeout_seconds = float(timeout_seconds)
         self._max_response_bytes = max_response_bytes
-        self._ssl_context = ssl.create_default_context()
+        self._ssl_context = ssl.create_default_context(cafile=ca_file)
 
     @staticmethod
     def _validate_base_url(

@@ -117,13 +117,15 @@ class PrivateVaultExecutionGateway:
         decision_client: DecisionClient,
         planner: DispatchPlanner,
         issuer: AuthorizationIssuer,
-        claim_coordinator: PrivateVaultAuthorizationClaimCoordinator,
+        claim_coordinator: PrivateVaultAuthorizationClaimCoordinator | None,
         verifier: PrivateVaultAgentDNAVerifier,
         transport: DispatchTransport,
         clock: Callable[[], str],
         witness_id_factory: Callable[[ActionIntent], str],
         approvals: Approvals | None = None,
     ) -> None:
+        if claim_coordinator is None and not transport.identity.independent:
+            raise ValueError("without a sidecar the gateway has to use up the permit")
         self._decision_client = decision_client
         self._planner = planner
         self._issuer = issuer
@@ -242,6 +244,7 @@ class PrivateVaultExecutionGateway:
                     already_consumed=False,
                 )
             else:
+                assert self._claim_coordinator is not None
                 verified_authorization = self._claim_coordinator.verify_and_claim(
                     authorization=issued.authorization,
                     trust_bundle=issued.trust_bundle,
