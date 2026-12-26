@@ -1,0 +1,30 @@
+{
+  "payments.vendor.hold": {
+    "hinglish": {
+      "ask": "{vendor_name} ka bank account badla hua lag raha hai. Unki payment {minutes:duration} rokein?",
+      "yes": "Haan, payment rokein",
+      "no": "Nahi, chalne dein",
+      "note": "Pehle vendor ko unke purane number par phone karein. Mail mein likhe number par nahi."
+    },
+    "hi": {
+      "ask": "{vendor_name} का बैंक खाता बदला हुआ लग रहा है। उनकी पेमेंट {minutes:duration} रोकें?",
+      "yes": "हाँ, पेमेंट रोकें",
+      "no": "नहीं, चलने दें",
+      "note": "पहले वेंडर को उनके पुराने नंबर पर फ़ोन करें। मेल में लिखे नंबर पर नहीं।"
+    },
+    "en": {
+      "ask": "{vendor_name}'s bank account seems to have changed. Hold their payments for {minutes:duration}?",
+      "yes": "Yes, hold payments",
+      "no": "No, let them run",
+      "note": "First call the vendor on the number you already had. Not on one from the mail."
+    },
+    "labels": {
+      "vendor_name": { "hinglish": "Vendor", "hi": "वेंडर", "en": "Vendor" },
+      "vendor_id": { "hinglish": "Vendor number", "hi": "वेंडर नंबर", "en": "Vendor number" },
+      "minutes": { "hinglish": "Kitne minute", "hi": "कितने मिनट", "en": "Minutes" },
+      "old_account": { "hinglish": "Purana account", "hi": "पुराना खाता", "en": "Old account" },
+      "new_account": { "hinglish": "Naya account", "hi": "नया खाता", "en": "New account" },
+      "sender": { "hinglish": "Mail kahan se aaya", "hi": "मेल कहाँ से आया", "en": "Mail came from" }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "origin": "https://approve.company.example",
+  "listen": { "host": "127.0.0.1", "port": 8455 },
+  "organisation_id": "company.example",
+  "folder": "/var/lib/cbrain/desk",
+  "approvals": "/var/lib/cbrain/approvals.db",
+  "question_minutes": 720,
+  "wording": "/etc/cbrain/wording.json",
+  "notify": {
+    "address_environment_variable": "DESK_MESSAGE_ADDRESS",
+    "body": { "text": "Ek kaam aapki haan ka intezaar kar raha hai: {link}" }
+  }
+}

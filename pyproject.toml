@@ -16,6 +16,7 @@ cbrain-insights = "cbrain.agent.insights_cli:main"
 cbrain-knowledge = "cbrain.knowledge_cli:main"
 cbrain-spki = "cbrain.execution.spki_cli:main"
 cbrain-sidecar = "cbrain.deploy.sidecar:main"
+cbrain-desk = "cbrain.desk.cli:main"
 cbrain-computer-worker = "cbrain.computer_use.cli:main"
 
 [project.optional-dependencies]
@@ -41,6 +42,11 @@ crewai = [
 privatevault = [
     "privatevault-agent-dna",
 ]
+desk = [
+    "privatevault-agent-dna",
+    "starlette>=1.0",
+    "uvicorn>=0.34",
+]
 knowledge = [
     "psycopg[binary]>=3.2",
     "redis>=5.0",
@@ -56,6 +62,7 @@ exclude = ["tests*"]
 
 [tool.setuptools.package-data]
 "cbrain.simulators.catalog" = ["*.json"]
+"cbrain.desk" = ["static/*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"
@@ -78,4 +85,7 @@ exclude = "(^cbrain/dashboard)"
 privatevault-agent-dna = { path = "../privatevault-agent-dna", editable = true }
 
 [tool.uv]
-conflicts = [[{ extra = "crewai" }, { extra = "privatevault" }]]
+conflicts = [
+    [{ extra = "crewai" }, { extra = "privatevault" }],
+    [{ extra = "crewai" }, { extra = "desk" }],
+]
