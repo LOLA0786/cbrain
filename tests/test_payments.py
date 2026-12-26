@@ -14,7 +14,8 @@ import pytest
 
 from cbrain.deploy.config import ConfigurationError
 from cbrain.payments.accounts import Account, Claim, PaymentDataError, same_name
-from cbrain.payments.book import Book, create_app, read_list, write_list
+from cbrain.payments.book import Book, Stop, create_app, read_list, write_list
+from cbrain.payments.book_cli import main as book_command
 from cbrain.payments.check import Finding, Hint, Vendor, check, vendor_id_for
 from cbrain.payments.company import Company
 from cbrain.payments.layouts import Layouts, describe
@@ -443,7 +444,7 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     company = Company.read(COMPANY)
     files = company.files()
     names = [entry["capability"] for entry in files["grants.json"]]
-    assert len(names) == len(set(names)) == 3 * (3 + 2)
+    assert len(names) == len(set(names)) == 3 * (3 + 2) + 1
     for name in ("operations.json", "policy.json"):
         (listed,) = [v for v in files[name].values() if isinstance(v, list)]
         assert [entry["capability"] for entry in listed] == names
@@ -492,6 +493,20 @@ def test_a_step_can_want_two_of_a_kind():
             "no firm 'mill'",
         ),
         (lambda c: c.update(vendor_book_peer_identity="x"), "peer_identity"),
+        (lambda c: c.pop("restart"), "restart"),
+        (
+            lambda c: c.update(restart={"approvals": 1, "roles": ["accounts-head"]}),
+            "no listed approver",
+        ),
+        (lambda c: c["restart"].update(approvals=3), "only 2 of your people"),
+        (lambda c: c["restart"].update(approvals=0), "1 or more"),
+        # A stop is for all firms. A CFO of one of them does not end it.
+        (
+            lambda c: c["people"]["cfo@company.example"].update(
+                roles={"steel": ["cfo"], "exports": ["promoter"]}
+            ),
+            "at every firm",
+        ),
     ],
 )
 def test_a_company_that_does_not_fit_together(change, complaint):
@@ -612,6 +627,112 @@ def test_many_files_at_once_do_not_get_past_the_limit(limited):
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(one, range(110)))
     assert went(limited) == 15 * 33 and len(refused) == 95
+
+
+FIRST, SECOND = "1" * 64, "2" * 64
+
+
+def test_a_stop_holds_for_every_firm_until_its_own_end(limited):
+    vendor_id = vendor_id_for("Gupta Traders")
+    limited.learn("exports", [claim("Gupta Traders", GUPTA)])
+    limited.stop(FIRST, "Mr Sharma")
+    for firm in ("steel", "exports"):
+        with pytest.raises(PaymentDataError, match="stopped, by Mr Sharma"):
+            limited.let_pass(firm, "a", {GUPTA: 1}, observe=False)
+        with pytest.raises(PaymentDataError, match="stopped, by Mr Sharma"):
+            limited.accept(firm, vendor_id, "Gupta Traders", OTHER, 10**6)
+    # Observing, the money goes all the same. So it is counted.
+    limited.let_pass("steel", "a", {OTHER: 1}, observe=True)
+    assert went(limited) == 1
+
+    limited.stop(SECOND, "Ravi Iyer")
+    with pytest.raises(PaymentDataError, match="not the stop that holds"):
+        limited.restart(FIRST)  # signed before the second one
+    assert limited.stopped() == Stop(SECOND, "Ravi Iyer", limited._clock.now)
+    limited.restart(SECOND)
+    assert limited.stopped() is None
+    limited.let_pass("steel", "a", {GUPTA: 1}, observe=False)
+    # The desk may tell a stop twice. That does not bring it back.
+    limited.stop(FIRST, "Mr Sharma")
+    assert limited.stopped() is None
+    for ended in (FIRST, SECOND, "3" * 64):
+        with pytest.raises(PaymentDataError):
+            limited.restart(ended)
+
+
+def test_a_wrong_account_is_taken_out(limited):
+    limited.forget("steel", OTHER)
+    with pytest.raises(PaymentDataError, match="not in the book"):
+        limited.let_pass("steel", "a", {OTHER: 1}, observe=False)
+    for firm, account in (("steel", OTHER), ("exports", GUPTA)):
+        with pytest.raises(PaymentDataError, match="not in the book of"):
+            limited.forget(firm, account)
+    assert limited.vendors("steel")[0].accounts == (GUPTA,)
+
+
+def test_the_token_that_stops_can_do_nothing_else(limited):
+    testclient = pytest.importorskip("starlette.testclient")
+    read, write, stop = "r" * 32, "w" * 32, "s" * 32
+    app = create_app(limited, read_token=read, write_token=write, stop_token=stop)
+    http = testclient.TestClient(app)
+
+    def call(method: str, path: str, token: str, body: Any = None) -> int:
+        headers = {"Authorization": f"Bearer {token}"}
+        code: int = http.request(method, path, headers=headers, json=body).status_code
+        return code
+
+    order = {"id": FIRST, "by": "Mr Sharma"}
+    for token in ("", read, write):
+        assert call("POST", "/v1/stop", token, order) == 401
+    for token in ("", read, stop):
+        assert call("POST", "/v1/restart", token, {"stop": FIRST}) == 401
+        assert call("POST", "/v1/accounts", token, {}) == 401
+    for path in ("/v1/vendors?firm=steel", "/v1/passed"):
+        assert call("GET" if "?" in path else "POST", path, stop, {}) == 401
+    assert [call("GET", "/v1/stop", t) for t in ("", write, read, stop)] == [
+        *(401, 401, 200, 200)
+    ]
+    for wrong in (
+        {},
+        [],
+        None,
+        order | {"id": "1"},
+        order | {"by": ""},
+        order | {"by": 5},
+        order | {"by": "\u202e"},
+    ):
+        assert call("POST", "/v1/stop", stop, wrong) == 422, wrong
+    assert limited.stopped() is None
+    assert call("POST", "/v1/stop", stop, order) == 200
+    for wrong in ({}, None, {"stop": SECOND}, {"stop": FIRST, "more": 1}, {"stop": 1}):
+        assert call("POST", "/v1/restart", write, wrong) == 422, wrong
+    assert call("POST", "/v1/restart", write, {"stop": FIRST}) == 200
+    assert limited.stopped() is None
+
+    without = testclient.TestClient(
+        create_app(limited, read_token=read, write_token=write)
+    )
+    for token in ("", "None", read, write):
+        headers = {"Authorization": f"Bearer {token}"}
+        answer = without.post("/v1/stop", headers=headers, json=order)
+        assert answer.status_code == 401
+    for same in (read, write, "short"):
+        with pytest.raises(ValueError, match="must differ"):
+            create_app(limited, read_token=read, write_token=write, stop_token=same)
+
+
+def test_the_office_can_stop_and_take_out_without_a_phone(tmp_path, capsys):
+    raw = json.loads((ROOT / "deploy/vendor-book.example.json").read_text("utf-8"))
+    config = tmp_path / "book.json"
+    config.write_text(json.dumps(raw | {"database": str(tmp_path / "book.db")}))
+    book = Book(tmp_path / "book.db")
+    book.learn("steel", [claim("Gupta Traders", GUPTA), claim("Verma", OTHER)])
+    assert book_command(["stop", str(config), "Meena Shah"]) == 0
+    assert "cbrain-payments restart" in capsys.readouterr().out
+    assert book.stopped().by == "Meena Shah"
+    out = ["forget", str(config), "steel", OTHER.ifsc, OTHER.number]
+    assert book_command(out) == 0 and book_command(out) == 2
+    assert [v.name for v in book.vendors("steel")] == ["Gupta Traders"]
 
 
 def test_a_known_account_has_its_limit():

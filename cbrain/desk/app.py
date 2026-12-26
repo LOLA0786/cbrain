@@ -19,12 +19,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from cbrain.desk.people import DeskError, Draft, People, Person
+from cbrain.desk.people import STOP_SPEC, DeskError, Draft, People, Person
 from cbrain.desk.rules import Rules
+from cbrain.desk.stop import Switch
 from cbrain.desk.wording import LANGUAGES, Wording
 from cbrain.execution.approval import (
     ApprovalError,
@@ -32,6 +34,7 @@ from cbrain.execution.approval import (
     QuestionState,
     SqliteApprovals,
 )
+from cbrain.payments.company import RESTART
 
 COOKIE = "__Host-desk"
 SESSION_SECONDS = 10 * 60
@@ -112,8 +115,10 @@ class Desk:
         approvals: SqliteApprovals,
         wording: Wording,
         rules: Rules | None = None,
+        switch: Switch | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self.switch = switch
         self.origin, self.host = origin, urlsplit(origin).netloc
         self.people, self.approvals, self.wording = people, approvals, wording
         self.rules, self.clock = rules or Rules(), clock
@@ -127,7 +132,9 @@ class Desk:
     # ------------------------------------------------------------- without login
 
     def hello(self, _: Mapping[str, Any]) -> dict[str, Any]:
-        return {"organisation": self.people.organisation_id}
+        # Who has stopped it is for those who are in.
+        stop = {k: v for k, v in self.stops().items() if k not in ("by", "at")}
+        return {"organisation": self.people.organisation_id, "stop": stop}
 
     def enrol(self, body: Mapping[str, Any]) -> dict[str, Any]:
         document = self._signed_by_phone(body, ENROL_SPEC, "code")
@@ -155,6 +162,31 @@ class Desk:
             person.public_key, now + SESSION_SECONDS
         )
         return {"name": person.name}, token
+
+    def stop(self, body: Mapping[str, Any]) -> None:
+        """Anybody who may approve may stop everything, without a login first. The
+        signature says who it was."""
+        if self.switch is None:
+            raise _Refused(404, "this desk has no switch")
+        if not self._nonces.take(_text(body, "nonce")):
+            raise _Refused(401, "this took too long", "late")
+        paper = self._signed_by_phone(body, STOP_SPEC, "nonce")
+        person = self.people.person(body["public_key"])
+        if person is None:
+            raise _Refused(403, "this phone may not approve", "not_allowed")
+        self.switch.stop(person, paper)
+
+    def stops(self) -> dict[str, Any]:
+        """For the phone: is there a switch, is it off, and how many put it on again."""
+        if self.switch is None:
+            return {}
+        now = self.switch.now()
+        state = {"needed": self.rules.needed(RESTART), "stopped": now is not None}
+        return state | ({"by": now.by, "at": now.at, "sure": now.sure} if now else {})
+
+    def _answerable(self, capability: str) -> bool:
+        """While everything is stopped, only whether to start again."""
+        return capability == RESTART or not self.stops().get("stopped")
 
     # ---------------------------------------------------------------- with login
 
@@ -188,6 +220,7 @@ class Desk:
             }
             for question in self.approvals.questions(QuestionState.WAITING)
             if self.rules.may(person.principal, question.intent.capability)
+            and self._answerable(question.intent.capability)
         ]
         open_now = {question["request_id"] for question in waiting}
         recent = []
@@ -202,13 +235,20 @@ class Desk:
                 recent.append(
                     {"request_id": request_id, "ask": seen["ask"], "state": state}
                 )
-        return {"waiting": waiting, "recent": recent, "now": self.clock()}
+        return {
+            "waiting": waiting,
+            "recent": recent,
+            "now": self.clock(),
+            "stop": self.stops(),
+        }
 
     def draft(self, person: Person, body: Mapping[str, Any]) -> dict[str, Any]:
         question = self._question(body)
         capability = question.intent.capability
         if not self.rules.may(person.principal, capability):
             raise _Refused(403, "this is for somebody else to approve", "not_yours")
+        if not self._answerable(capability):
+            raise _Refused(409, "everything is stopped", "stopped")
         if question.state is not QuestionState.WAITING:
             raise _Refused(409, f"this question is {question.state.value}", "answered")
         decision = _text(body, "decision")
@@ -323,6 +363,12 @@ def create_app(desk: Desk) -> Starlette:
         )
         return response
 
+    async def stop(request: Request) -> Response:
+        desk.stop(await _body(request, desk.origin))
+        assert desk.switch is not None
+        await run_in_threadpool(desk.switch.tell)
+        return JSONResponse({"stop": desk.stops()})
+
     async def leave(request: Request) -> Response:
         await _body(request, desk.origin)
         desk.leave(request.cookies.get(COOKIE))
@@ -346,6 +392,7 @@ def create_app(desk: Desk) -> Starlette:
             post("enrol", open_to_all(desk.enrol)),
             post("nonce", open_to_all(desk.nonce)),
             post("login", login),
+            post("stop", stop),
             post("leave", leave),
             post("questions", for_people(desk.questions)),
             post("draft", for_people(desk.draft)),

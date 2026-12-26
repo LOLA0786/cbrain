@@ -23,7 +23,9 @@ from cbrain.execution.tls import PeerIdentityError, require_peer_identity
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
 ACCOUNT, VENDOR, LIMIT = KINDS = ("accept_account", "accept_vendor", "raise_limit")
-DESTINATION, OPERATION = "vendor-book", "POST /v1/accounts"
+RESTART = "payments.restart"  # and whether to go on after everything was stopped
+DESTINATION = "vendor-book"
+OPERATION, RESTART_OPERATION = "POST /v1/accounts", "POST /v1/restart"
 PARAMETERS = (
     "firm",
     "vendor_id",
@@ -68,6 +70,7 @@ class Company:
     firms: Mapping[str, Firm]
     roles: Mapping[str, Mapping[str, tuple[str, ...]]]  # person: firm: roles
     names: Mapping[str, str]
+    restart: Step
     book_pin: str
 
     @classmethod
@@ -76,7 +79,7 @@ class Company:
             raw,
             "company",
             needed=("organisation_id", "agent_id", "firms", "people", "steps")
-            + ("vendor_book_peer_identity",),
+            + ("restart", "vendor_book_peer_identity"),
         )
         try:
             pin = require_peer_identity(value["vendor_book_peer_identity"])
@@ -120,6 +123,7 @@ class Company:
             firms=firms,
             roles=roles,
             names=names,
+            restart=_restart(value["restart"]),
             book_pin=pin,
         )
         company._somebody_can()
@@ -134,6 +138,7 @@ class Company:
             for firm in self.firms.values()
             for step in firm.steps
         ]
+        restart = f"After a stop: {_wanted(self.restart)}"
         return {
             "approval-policy.json": self._approval_policy(),
             "operations.json": {
@@ -148,6 +153,16 @@ class Company:
                         "parameters_schema": _schema(firm, step),
                     }
                     for name, firm, step in actions
+                ]
+                + [
+                    {
+                        "operation_id": RESTART,
+                        "capability": RESTART,
+                        "transport": "https",
+                        "destination": DESTINATION,
+                        "operation": RESTART_OPERATION,
+                        "parameters_schema": _RESTART_SCHEMA,
+                    }
                 ],
             },
             "grants.json": [
@@ -156,7 +171,7 @@ class Company:
                     "capability": name,
                     "granted_by": "cbrain-payments company",
                 }
-                for name, _, _ in actions
+                for name in [*(name for name, _, _ in actions), RESTART]
             ],
             "policy.json": {
                 "version": "1.0",
@@ -165,20 +180,26 @@ class Company:
                         "id": f"ask-{name}",
                         "capability": name,
                         "outcome": "require_approval",
-                        "reason": f"{firm.name}: {_wanted(step)}",
+                        "reason": reason,
                     }
-                    for name, firm, step in actions
+                    for name, reason in [
+                        *((n, f"{f.name}: {_wanted(s)}") for n, f, s in actions),
+                        (RESTART, restart),
+                    ]
                 ],
             },
             "routes.json": {
                 name: {
                     "destination": DESTINATION,
-                    "operation": OPERATION,
+                    "operation": operation,
                     "credential_audience": DESTINATION,
                     "peer_identity": self.book_pin,
-                    "parameters": list(PARAMETERS),
+                    "parameters": parameters,
                 }
-                for name, _, _ in actions
+                for name, operation, parameters in [
+                    *((name, OPERATION, list(PARAMETERS)) for name, _, _ in actions),
+                    (RESTART, RESTART_OPERATION, ["stop"]),
+                ]
             },
         }
 
@@ -192,6 +213,8 @@ class Company:
                         for firm, held in by_firm.items()
                         for role in held
                     ]
+                    # A stop is for all firms. So is who may end it.
+                    + [f"*/{role}" for role in self._everywhere(person)]
                 }
                 for person, by_firm in self.roles.items()
                 if any(by_firm.values())
@@ -209,8 +232,23 @@ class Company:
                 for kind in KINDS
                 for firm in self.firms.values()
                 for step in firm.steps
+            ]
+            + [
+                {
+                    "capability": RESTART,
+                    "min_approvals": self.restart.approvals,
+                    "roles": [f"*/{role}" for role in self.restart.roles],
+                    "require": {
+                        f"*/{role}": count
+                        for role, count in self.restart.require.items()
+                    },
+                }
             ],
         }
+
+    def _everywhere(self, person: str) -> list[str]:
+        held = [set(roles) for roles in self.roles[person].values()]
+        return sorted(set.intersection(*held))
 
     def _somebody_can(self) -> None:
         """A step that nobody can sign would stop a payment on the day it is due."""
@@ -229,6 +267,13 @@ class Company:
                         f"{firm.name}, step {step.number}: it wants {_wanted(step)},"
                         f" and only {len(able)} of your people can sign it"
                     )
+        rule = policy.rule_for(RESTART)
+        able = [p for p in self.roles if policy.roles_of(p) & rule.roles]
+        if not policy.evaluate(RESTART, able).ok:
+            raise ConfigurationError(
+                f"restart: it wants {_wanted(self.restart)}, and only {len(able)} of"
+                " your people can sign it. The role has to be theirs at every firm"
+            )
 
 
 def capability(kind: str, firm: str, step: Step) -> str:
@@ -263,6 +308,21 @@ def _schema(firm: Firm, step: Step) -> dict[str, Any]:
     }
 
 
+_RESTART_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["stop"],
+    "properties": {"stop": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+}
+
+
+def _restart(raw: object) -> Step:
+    value = strict.object_of(
+        raw, "restart", needed=("approvals", "roles"), optional=("require",)
+    )
+    return Step(0, 0, *_who(value, "restart"))
+
+
 def _steps(raw: object, where: str) -> tuple[Step, ...]:
     if not isinstance(raw, list) or not raw:
         raise ConfigurationError(f"{where} must be a list with at least one step")
@@ -275,19 +335,24 @@ def _steps(raw: object, where: str) -> tuple[Step, ...]:
             needed=("up_to_rupees", "approvals", "roles"),
             optional=("require",),
         )
-        rupees, approvals = value["up_to_rupees"], value["approvals"]
+        rupees = value["up_to_rupees"]
         if type(rupees) is not int or not 0 < rupees * 100 <= MOST_PAISE:
             raise ConfigurationError(f"{here}: up_to_rupees must be a whole number")
         if steps and rupees * 100 <= steps[-1].up_to_paise:
             raise ConfigurationError(f"{here}: each step goes higher than the last")
-        if type(approvals) is not int or approvals < 1:
-            raise ConfigurationError(f"{here}: approvals must be 1 or more")
-        require = value.get("require", {})
-        if not isinstance(require, dict):
-            raise ConfigurationError(f"{here}: require names roles and how many")
-        roles = tuple(sorted(strict.texts(value, "roles")))
-        steps.append(Step(number, rupees * 100, approvals, roles, require))
+        steps.append(Step(number, rupees * 100, *_who(value, here)))
     return tuple(steps)
+
+
+def _who(
+    value: Mapping[str, Any], here: str
+) -> tuple[int, tuple[str, ...], Mapping[str, int]]:
+    approvals, require = value["approvals"], value.get("require", {})
+    if type(approvals) is not int or approvals < 1:
+        raise ConfigurationError(f"{here}: approvals must be 1 or more")
+    if not isinstance(require, dict):
+        raise ConfigurationError(f"{here}: require names roles and how many")
+    return approvals, tuple(sorted(strict.texts(value, "roles"))), require
 
 
 def _wanted(step: Step) -> str:
@@ -310,6 +375,7 @@ def _entries(
 __all__ = [
     "ACCOUNT",
     "LIMIT",
+    "RESTART",
     "VENDOR",
     "Company",
     "Firm",

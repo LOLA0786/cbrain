@@ -3,6 +3,7 @@
     cbrain-payments check   CONFIG FILE       a payment file, before it is uploaded
     cbrain-payments tally   CONFIG            the vendors' accounts in Tally
     cbrain-payments run     CONFIG            do what was signed
+    cbrain-payments restart CONFIG            after a stop: ask whether to go on
     cbrain-payments report  CONFIG --days 7   what it saw, and how often for nothing
     cbrain-payments company COMPANY OUT       PrivateVault's files, from one about you
     cbrain-payments layout  TEMPLATE          a start for the layout of a new bank
@@ -11,6 +12,9 @@
 `check` and `tally` end with 0 if every account is known, 1 if something stops, and 2 if
 it could not be checked. Only a file that passes is put into the ready folder. With the
 mode "observe" nothing stops: it says what it would have stopped, and counts.
+
+When somebody has stopped everything on the phone, no file passes and no account is
+added. What lay in the ready folder is put aside in ready/stopped.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from cbrain.deploy import gateway as gateway_file
@@ -35,8 +40,8 @@ from cbrain.desk.wording import rupees, visible
 from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
 from cbrain.payments import company as company_file
 from cbrain.payments.accounts import Account, Claim, PaymentDataError
-from cbrain.payments.ask import NotAsked, ask
-from cbrain.payments.book import BookClient, write_list
+from cbrain.payments.ask import NotAsked, ask, ask_restart
+from cbrain.payments.book import BookClient, Stop, write_list
 from cbrain.payments.check import DAYS, Finding, Hint, Result, check
 from cbrain.payments.company import Company, Firm
 from cbrain.payments.findings import CLEAN, STOP, UNREADABLE, Findings
@@ -77,6 +82,7 @@ class _Seen:
 
     results: list[tuple[Result, str | None]]
     stopped: bool
+    halted: bool = False  # not because of this file: everything is stopped
 
 
 def load(raw: object) -> Config:
@@ -151,6 +157,8 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
     if config.observe or not seen.stopped:
         config.book.let_pass(digest, _sums(claims), config.observe)
     _keep(config, path.name, digest, STOP if seen.stopped else CLEAN, seen)
+    if seen.halted:
+        return _stop(config, "Nothing goes to the bank now.")
     if seen.stopped:
         return _stop(config, "Do not upload this file.")
     if config.observe:
@@ -164,6 +172,9 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
             out.write(content)
     elif ready.read_bytes() != content:
         raise PaymentDataError(f"{ready} is there already, and is another file")
+    if (stop := config.book.stopped()) is not None:  # in this very moment
+        _halted(config, stop)
+        return _stop(config, "Nothing goes to the bank now.")
     print(f"\nEvery account is known. Upload this one: {ready}\nsha256 {digest}")
     return 0
 
@@ -185,6 +196,8 @@ def check_tally(config: Config, args: argparse.Namespace) -> int:
     stopped = seen.stopped or bool(found.problems)
     digest = hashlib.sha256(answer).hexdigest()
     _keep(config, "Tally", digest, STOP if stopped else CLEAN, seen)
+    if seen.halted:
+        return _stop(config, "Nobody is asked about Tally now.")
     if stopped:
         return _stop(config, "Tally has accounts that nobody has approved.")
     print("\nEvery account in Tally is known.")
@@ -197,6 +210,24 @@ def _stop(config: Config, what: str) -> int:
         return 0
     print(f"\nSTOP. {what}")
     return 1
+
+
+def _halted(config: Config, stop: Stop) -> None:
+    """Say so, and take the ready files out of everybody's way."""
+    when = datetime.fromtimestamp(stop.at).astimezone().strftime("%d-%m-%Y %H:%M")
+    print(f"\nEVERYTHING IS STOPPED, by {visible(stop.by)}, {when}.")
+    print("To go on: cbrain-payments restart CONFIG")
+    _put_aside(config)
+
+
+def _put_aside(config: Config) -> None:
+    if config.observe:
+        return
+    aside = config.ready / "stopped"
+    for path in [path for path in config.ready.iterdir() if path.is_file()]:
+        aside.mkdir(exist_ok=True)
+        path.replace(aside / path.name)
+        print(f"Put aside, not to be uploaded: {aside / path.name}", flush=True)
 
 
 def _keep(
@@ -231,6 +262,10 @@ def _compare(
     told, first = "", None
     while True:
         results = check(claims, config.book.vendors(digest))
+        if (stop := config.book.stopped()) is not None:
+            _halted(config, stop)
+            unasked: list[tuple[Result, str | None]] = [(r, None) for r in results]
+            return _Seen(first or unasked, stopped=True, halted=True)
         report, numbers, open_questions = _report(config, results, source, args)
         if report != told:
             print(report, flush=True)
@@ -319,9 +354,37 @@ def _facts(result: Result) -> list[str]:
 
 
 def run(config: Config, stop: threading.Event) -> int:
+    away = ""
     while not stop.wait(1.0):
+        try:
+            if config.book.stopped() is not None:
+                _put_aside(config)
+        except PaymentDataError as exc:
+            # Nothing can be carried out without the book, and nothing passes.
+            if str(exc) != away:
+                print(exc, file=sys.stderr, flush=True)
+            away = str(exc)
+            continue
+        away = ""
         for result in run_approved(config.gateway.runtime, config.gateway.approvals):
             print(f"{result.request_id}: {result.status.value}", flush=True)
+    return 0
+
+
+def restart(config: Config, args: argparse.Namespace) -> int:
+    until, told = time.monotonic() + args.wait * 60, ""
+    while (stop := config.book.stopped()) is not None:
+        state = ask_restart(config.gateway, stop, again=args.ask_again)
+        args.ask_again = False
+        if _ASKED[state] != told:
+            told = _ASKED[state]
+            print(f"Stopped by {visible(stop.by)}. To go on: {told}", flush=True)
+        if state is QuestionState.REFUSED or time.monotonic() >= until:
+            return 1
+        time.sleep(1)
+        run_approved(config.gateway.runtime, config.gateway.approvals)
+    print("Nothing is stopped. Check the files in ready/stopped again before you")
+    print("upload them.")
     return 0
 
 
@@ -346,13 +409,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "tally"):
+    for name in ("check", "tally", "restart"):
         command = commands.add_parser(name)
         command.add_argument("config")
         if name == "check":
             command.add_argument("file")
             command.add_argument("--layout", help="for a file that has no header")
-        else:
+        elif name == "tally":
             command.add_argument("--save", help="write the accounts to a new CSV file")
         command.add_argument("--wait", type=int, default=0, metavar="MINUTES")
         command.add_argument("--ask-again", action="store_true")
@@ -400,6 +463,7 @@ def _run(args: argparse.Namespace) -> int:
         "check": check_file,
         "tally": check_tally,
         "report": tell,
+        "restart": restart,
     }
     return work[args.command](config, args)
 

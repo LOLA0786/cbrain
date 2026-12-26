@@ -21,20 +21,21 @@ from sidecar_world import AGENT, ARGUMENTS, ORG, World, free_port, process
 
 from cbrain.deploy import gateway as gateway_file
 from cbrain.desk.app import Desk
-from cbrain.desk.people import People
+from cbrain.desk.people import STOP_SPEC, People
 from cbrain.desk.rules import Rules
+from cbrain.desk.stop import Switch
 from cbrain.desk.wording import Wording
 from cbrain.execution.approval import run_approved
 from cbrain.execution.tls import peer_identity_from_der_certificate
 from cbrain.payments.accounts import Account, Claim
-from cbrain.payments.book import Book
+from cbrain.payments.book import Book, StopLine
 from cbrain.payments.cli import main
 
 authority = pytest.importorskip("agent_dna.authority_v01")
 SigningKey = pytest.importorskip("nacl.signing").SigningKey
 
 ROOT = Path(__file__).resolve().parents[1]
-READ, WRITE = "read-" + "r" * 32, "write-" + "w" * 32
+READ, WRITE, STOP = "read-" + "r" * 32, "write-" + "w" * 32, "stop-" + "s" * 32
 KNOWN = {
     "Gupta Traders": Account("HDFC0001234", "50100011112222"),
     "Verma Steel": Account("SBIN0004321", "000405060708"),
@@ -159,7 +160,7 @@ class PaymentsWorld(World):
                 "destination": "vendor-book",
                 "host": "localhost",
                 "port": self.ports["book"],
-                "operations": ["POST /v1/accounts"],
+                "operations": ["POST /v1/accounts", "POST /v1/restart"],
                 "credential": {
                     "audience": "vendor-book",
                     "environment_variable": "VENDOR_BOOK_WRITE_TOKEN",
@@ -212,6 +213,15 @@ class PaymentsWorld(World):
             approvals=self.approvals,
             wording=Wording(example("wording.example.json")),
             rules=Rules(str(rules / "approval-policy.json")),
+            switch=Switch(
+                People(approvers.parent),
+                self.approvals,
+                StopLine(
+                    f"https://localhost:{self.ports['book']}",
+                    token=STOP,
+                    ca_file=self.certificates.path("ca.pem"),
+                ),
+            ),
         )
 
     @property
@@ -235,6 +245,22 @@ class PaymentsWorld(World):
         body = {"draft": paper["draft"], "signature": signed["signature"]}
         state: str = self.desk_here.answer(person, body)["state"]
         return state
+
+    def stop(self, who: str) -> None:
+        """This person's phone, and the desk behind it."""
+        nonce = self.desk_here.nonce({})["nonce"]
+        key = self.keys[who]
+        paper = {"spec": STOP_SPEC, "origin": self.desk_here.origin, "nonce": nonce}
+        signed = authority.sign_document(paper, key, signature_field="signature")
+        self.desk_here.stop(
+            {
+                "nonce": nonce,
+                "public_key": authority.encode_public_key(key),
+                "signature": signed["signature"],
+            }
+        )
+        assert self.desk_here.switch is not None
+        self.desk_here.switch.tell()
 
     def carry_out(self) -> list[Any]:
         gateway = gateway_file.load(
@@ -286,7 +312,11 @@ class PaymentsWorld(World):
         with process(
             ["-m", "cbrain.payments.book_cli", "serve", str(self.folder / "book.json")],
             self.ports["book"],
-            {"VENDOR_BOOK_READ_TOKEN": READ, "VENDOR_BOOK_WRITE_TOKEN": WRITE},
+            {
+                "VENDOR_BOOK_READ_TOKEN": READ,
+                "VENDOR_BOOK_WRITE_TOKEN": WRITE,
+                "VENDOR_BOOK_STOP_TOKEN": STOP,
+            },
             self.folder / "book.log",
         ):
             yield
@@ -301,6 +331,7 @@ __all__ = [
     "KNOWN",
     "OWNER",
     "READ",
+    "STOP",
     "STRANGE",
     "Account",
     "PaymentsWorld",

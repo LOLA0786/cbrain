@@ -40,6 +40,7 @@ class QuestionState(StrEnum):
     REFUSED = "REFUSED"  # by the person or by PrivateVault
     EXPIRED = "EXPIRED"
     UNKNOWN = "UNKNOWN"  # it may have run
+    STOPPED = "STOPPED"  # somebody stopped everything before it ran
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +266,21 @@ class SqliteApprovals:
                 (state.value, json.dumps([*before, approval]), request_id),
             )
         return state
+
+    def stop_all(self) -> int:
+        """End every question, and every yes that was not used yet. What is asked
+        afterwards is asked anew. One that is running cannot be called back."""
+        with self._change() as db:
+            self._expire(db)
+            return db.execute(
+                "UPDATE approval_questions SET state=?, reason=? WHERE state IN (?,?)",
+                (
+                    QuestionState.STOPPED.value,
+                    "everything was stopped",
+                    QuestionState.WAITING.value,
+                    QuestionState.APPROVED.value,
+                ),
+            ).rowcount
 
     # --------------------------------------------------------------- the file
 

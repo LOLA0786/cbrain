@@ -170,5 +170,32 @@
     },
     "main": ["to_be_paid", "went_before", "file_total", "old_account", "account", "ifsc", "up_to_paise", "until_now", "hint", "firm_name"],
     "forms": {"up_to_paise": "rupees"}
+  },
+  "payments.restart": {
+    "hinglish": {
+      "ask": "Payments dobara chalu karein?",
+      "yes": "Haan, dobara chalu karo",
+      "no": "Nahi, ruka rehne do",
+      "note": "Haan tabhi kahein jab pata chal gaya ho ki kya hua tha, aur galat account hata diya ho."
+    },
+    "hi": {
+      "ask": "पेमेंट दोबारा चालू करें?",
+      "yes": "हाँ, दोबारा चालू करो",
+      "no": "नहीं, रुका रहने दो",
+      "note": "हाँ तभी कहें जब पता चल गया हो कि क्या हुआ था, और ग़लत खाता हटा दिया हो।"
+    },
+    "en": {
+      "ask": "Start the payments again?",
+      "yes": "Yes, start again",
+      "no": "No, leave it stopped",
+      "note": "Say yes only when you know what happened, and the wrong account is gone."
+    },
+    "labels": {
+      "stopped_by": { "hinglish": "Kisne roka", "hi": "किसने रोका", "en": "Stopped by" },
+      "stopped_at": { "hinglish": "Kab roka", "hi": "कब रोका", "en": "Stopped at" },
+      "checked_by": { "hinglish": "Kaun chalu karna chahta hai", "hi": "कौन चालू करना चाहता है", "en": "Who wants to start again" },
+      "stop": { "hinglish": "Rokne ka number", "hi": "रोकने का नंबर", "en": "Number of the stop" }
+    },
+    "main": ["stopped_by", "stopped_at", "checked_by"]
   }
 }

@@ -104,6 +104,8 @@ main
 - Each bank's layout is written down. An unknown one is refused, not guessed
 - A new account needs a signature on the phone: whose, and how many, depends on
   the firm and the amount, and PrivateVault enforces it
+- A limit counts all that goes to an account in 30 days, in however many pieces
+- One finger on the phone stops everything. Two people start it again
 - It can only observe at first, and counts how often it asked for nothing
 - `cbrain-desk export` writes a register for the auditor, with the signed papers
 

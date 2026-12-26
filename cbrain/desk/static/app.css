@@ -5,6 +5,7 @@
   --rule: #c7d6ea;
   --margin: #d2493b;
   --good: #1d6a45;
+  --halt: #a32a1d;
   --page: #ffffff;
   color-scheme: light;
 }
@@ -30,8 +31,18 @@ header {
   padding: max(.75rem, env(safe-area-inset-top)) 1.25rem .5rem;
   border-bottom: 1px solid var(--rule);
 }
-#organisation { font-weight: 600; overflow-wrap: anywhere; }
-#languages { display: flex; margin-inline: -.625rem; }
+#organisation { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
+#stop button {
+  min-height: 2.75rem;
+  padding: 0 .875rem;
+  border: 2px solid var(--halt);
+  border-radius: .375rem;
+  background: var(--page);
+  color: var(--halt);
+  font: inherit;
+  font-weight: 600;
+}
+#languages { display: flex; flex-basis: 100%; margin-inline: -.625rem; }
 #languages button {
   min-height: 2.75rem;
   padding: 0 .625rem;
@@ -70,7 +81,7 @@ details[open] { padding-bottom: 1rem; }
 details h2 { margin-top: 1rem; }
 details + p { margin-top: .75rem; }
 .note { margin-top: 1.25rem; font-weight: 600; }
-.bad { color: #a32a1d; font-weight: 600; margin-top: 1rem; }
+.bad { color: var(--halt); font-weight: 600; margin-top: 1rem; }
 .number { margin: 1.25rem 0; font-size: 2.5rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 dl { margin-top: .5rem; border-top: 1px solid var(--rule); }
 dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .4375rem 0; border-bottom: 1px solid var(--rule); }
@@ -98,6 +109,8 @@ dd { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhe
   font-weight: 600;
 }
 .choose .yes { background: var(--ink); color: var(--page); }
+.choose .halt { border-color: var(--halt); background: var(--halt); color: var(--page); }
+.stopped h1 { color: var(--halt); }
 button:disabled { opacity: .45; }
 button:active { opacity: .8; }
 :focus-visible { outline: 3px solid var(--margin); outline-offset: 2px; }
@@ -105,5 +118,5 @@ button:active { opacity: .8; }
 .past li { padding: .75rem 0; border-bottom: 1px solid var(--rule); }
 .past strong { display: block; }
 .DONE strong { color: var(--good); }
-.UNKNOWN strong { color: #a32a1d; }
+.UNKNOWN strong { color: var(--halt); }
 noscript { padding: 2rem 1.75rem; }

@@ -175,6 +175,7 @@ class Closer:
             "closure_id": "closure-1",
             "request_id": kwargs["authorization"]["request_id"],
             "witness_id": kwargs["witness"]["dispatch_witness_id"],
+            "effect_state": kwargs["effect_state"],
         }
 
 
@@ -272,6 +273,7 @@ def test_sidecar_sends_exact_authorized_bytes_and_returns_closed_evidence():
         "closure_id": "closure-1",
         "request_id": "request-sidecar-1",
         "witness_id": "witness-1",
+        "effect_state": "CONFIRMED",
     }
     assert result.output == {"transfer_id": "tx-1"}
     assert SECRET not in json.dumps(rpc.payloads)

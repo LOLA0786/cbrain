@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import getpass
 import hashlib
+from datetime import datetime
 
+from cbrain.contracts import ActionIntent
 from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees
 from cbrain.execution.approval import ApprovalError, QuestionState
+from cbrain.payments.book import Stop
 from cbrain.payments.check import Finding, Result, vendor_id_for
-from cbrain.payments.company import ACCOUNT, LIMIT, VENDOR, Firm, capability
+from cbrain.payments.company import ACCOUNT, LIMIT, RESTART, VENDOR, Firm, capability
 
 _KINDS = {Finding.CHANGED: ACCOUNT, Finding.NEW: VENDOR, Finding.ABOVE: LIMIT}
-_ENDED = {QuestionState.EXPIRED, QuestionState.DONE, QuestionState.UNKNOWN}
+_ENDED = {
+    QuestionState.EXPIRED,
+    QuestionState.DONE,
+    QuestionState.UNKNOWN,
+    QuestionState.STOPPED,
+}
 
 
 class NotAsked(ApprovalError):
@@ -96,9 +104,32 @@ def ask(
         },
         evidence=evidence,
     )
+    return request_id, _put(gateway, intent)
+
+
+def ask_restart(gateway: Gateway, stop: Stop, *, again: bool) -> QuestionState:
+    """Whether to go on. A yes is for this stop only."""
+    request_id, state = _question(gateway, f"{RESTART} {stop.id}", again=again)
+    if state is not None:
+        return state
+    when = datetime.fromtimestamp(stop.at).astimezone().strftime("%d-%m-%Y %H:%M")
+    intent = gateway.intent(
+        RESTART,
+        request_id,
+        arguments={"stop": stop.id},
+        evidence={
+            "stopped_by": stop.by,
+            "stopped_at": when,
+            "checked_by": _user(),
+        },
+    )
+    return _put(gateway, intent)
+
+
+def _put(gateway: Gateway, intent: ActionIntent) -> QuestionState:
     done = gateway.runtime.execute(intent, _nothing_here)
     try:
-        return request_id, gateway.approvals.question(request_id).state
+        return gateway.approvals.question(intent.request_id).state
     except ApprovalError as exc:
         raise NotAsked(f"{done.status.value}, {done.reason}") from exc
 
@@ -134,4 +165,4 @@ def _nothing_here(_: object) -> None:
     raise ApprovalError("the vendor book is behind the sidecar only")
 
 
-__all__ = ["NotAsked", "ask"]
+__all__ = ["NotAsked", "ask", "ask_restart"]

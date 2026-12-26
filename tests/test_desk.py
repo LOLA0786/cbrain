@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import sqlite3
@@ -18,12 +19,16 @@ from cbrain.adapters.privatevault import (
     PrivateVaultVerdict,
 )
 from cbrain.deploy.config import ConfigurationError
+from cbrain.desk import register
 from cbrain.desk.cli import load, main
 from cbrain.desk.notify import Notifier, post_to
-from cbrain.desk.people import DeskError, People, number_of
+from cbrain.desk.people import STOP_SPEC, DeskError, People, number_of
 from cbrain.desk.rules import Rules
+from cbrain.desk.stop import Switch
 from cbrain.desk.wording import Wording, duration, fill, rupees, visible
 from cbrain.execution.approval import QuestionState, SqliteApprovals
+from cbrain.payments.accounts import PaymentDataError
+from cbrain.payments.book import Stop
 
 testclient = pytest.importorskip("starlette.testclient")
 authority = pytest.importorskip("agent_dna.authority_v01")
@@ -683,6 +688,176 @@ def test_a_message_that_fails_is_tried_again_and_its_address_is_not_logged(
         post_to("http://api.example")
 
 
+# ---------------------------------------------------------------- stop everything
+
+
+class Line:
+    """The vendor book, as far as the desk sees it."""
+
+    def __init__(self) -> None:
+        self.away = False
+        self.told: list[tuple[str, str]] = []
+        self.holds: Stop | None = None
+
+    def stop(self, stop_id: str, by: str) -> None:
+        if self.away:
+            raise PaymentDataError("the vendor book does not answer")
+        self.told.append((stop_id, by))
+        self.holds = Stop(stop_id, by, 1.0)
+
+    def stopped(self) -> Stop | None:
+        if self.away:
+            raise PaymentDataError("the vendor book does not answer")
+        return self.holds
+
+
+@pytest.fixture()
+def line(office):
+    line = Line()
+    office.desk.switch = Switch(office.people, office.approvals, line)
+    return line
+
+
+def press(phone, **changed: str) -> Any:
+    nonce = phone.post("nonce").json()["nonce"]
+    paper = {"spec": STOP_SPEC, "origin": ORIGIN, "nonce": nonce} | changed
+    body = {"nonce": nonce, "public_key": phone.public_key}
+    return phone.post("stop", body | {"signature": phone.sign(paper)})
+
+
+def test_one_finger_stops_everything(office, line):
+    phone = office.phone()
+    for number in (1, 2, 3):
+        office.ask(f"r-{number}")
+    phone.answer(phone.draft("r-1").json())
+    phone.answer(phone.draft("r-2", "DENY").json())
+    late = phone.draft("r-3").json()
+    phone.post("leave")  # and nobody has to log in for it
+    assert press(phone).json() == {
+        "stop": {
+            "needed": 1,
+            "stopped": True,
+            "by": "Mr Sharma",
+            "at": 1.0,
+            "sure": True,
+        }
+    }
+    assert [name for _, name in line.told] == ["Mr Sharma"]
+    # The yes that was not used is gone, and the open question too. The no stays.
+    assert [office.state(f"r-{n}").value for n in (1, 2, 3)] == [
+        *("STOPPED", "REFUSED", "STOPPED")
+    ]
+    phone.login()
+    assert phone.answer(late).json()["code"] == "answered"
+    assert phone.draft("r-3").json()["code"] == "stopped"
+
+
+def test_while_it_is_stopped_nothing_new_is_approved(office, line):
+    phone = office.phone()
+    press(phone)
+    office.ask()
+    seen = phone.post("questions", {"language": "en"}).json()
+    assert seen["waiting"] == [] and seen["stop"]["by"] == "Mr Sharma"
+    assert phone.draft().json()["code"] == "stopped"
+    assert phone.draft(decision="DENY").json()["code"] == "stopped"
+    # Strangers learn that it is stopped, and not by whom.
+    assert phone.post("hello").json()["stop"] == {
+        "needed": 1,
+        "stopped": True,
+        "sure": True,
+    }
+    line.holds = None  # two people have started it again
+    office.desk.switch.tell()
+    assert len(phone.post("questions", {"language": "en"}).json()["waiting"]) == 1
+    assert phone.answer(phone.draft().json()).json() == {"state": "APPROVED"}
+
+
+def test_a_stop_is_told_until_the_book_has_heard_it(office, line):
+    phone = office.phone()
+    line.away = True
+    stop = press(phone).json()["stop"]
+    assert (stop["stopped"], stop["sure"], stop["at"]) == (True, False, office.now)
+    office.ask()
+    assert phone.draft().json()["code"] == "stopped"
+    # Even if the desk itself has fallen over in between.
+    line.away = False
+    again = Switch(office.people, office.approvals, line)
+    assert again.now().sure is False
+    again.tell()
+    again.tell()
+    assert len(line.told) == 1 and again.now().sure is True
+
+
+def test_only_a_confirmed_phone_stops_and_each_signature_once(office, line):
+    phone, stranger = office.phone(), Phone(office)
+    stranger.enrol(office.people.invite("new@company.example", "New"))
+    assert press(stranger).json()["code"] == "not_allowed"
+    assert press(phone, spec=LOGIN_SPEC).status_code == 401
+    assert press(phone, origin="https://evil.example").status_code == 401
+    assert press(phone, nonce="another").status_code == 401
+
+    nonce = phone.post("nonce").json()["nonce"]
+    paper = {"spec": STOP_SPEC, "origin": ORIGIN, "nonce": nonce}
+    body = {"nonce": nonce, "public_key": phone.public_key}
+    body |= {"signature": phone.sign(paper)}
+    assert phone.post("login", body).status_code == 401  # it opens no door either
+    assert line.told == []
+    nonce = phone.post("nonce").json()["nonce"]
+    paper["nonce"] = body["nonce"] = nonce
+    body["signature"] = phone.sign({k: paper[k] for k in ("spec", "origin", "nonce")})
+    assert phone.post("stop", body).status_code == 200
+    assert phone.post("stop", body).json()["code"] == "late"
+    assert len(line.told) == 1
+
+    office.people.remove(OWNER)
+    assert press(phone).json()["code"] == "not_allowed"
+
+
+def test_a_desk_without_a_switch_has_no_button(office):
+    phone = office.phone()
+    assert phone.post("hello").json() == {"organisation": "company.example", "stop": {}}
+    assert press(phone).status_code == 404
+
+
+def test_the_auditor_sees_who_has_stopped_it(office, line, tmp_path):
+    phone = office.phone()
+    office.ask()
+    phone.answer(phone.draft().json())
+    office.now += 60
+    press(phone)
+    folder = tmp_path / "out"
+    until = office.now + 1
+    assert (
+        register.export(office.people, office.approvals, folder, since=0, until=until)
+        == 2
+    )
+    with open(folder / "register.csv", encoding="utf-8-sig", newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(r["answer"], r["person"], r["login"], r["result"]) for r in rows] == [
+        ("YES", "Mr Sharma", OWNER, "not done, everything was stopped"),
+        ("STOP", "Mr Sharma", OWNER, "stopped"),
+    ]
+    assert register.verify(folder)[0] == 2
+
+    papers = folder / "papers.json"
+    good = json.loads(papers.read_text("utf-8"))
+    # What a phone signs to log in is no order to stop.
+    login = {"spec": LOGIN_SPEC, "origin": ORIGIN, "nonce": "n"}
+    login |= {"signature": phone.sign(login)}
+    for change in (
+        lambda d: d["stops"][0]["paper"].update(nonce="another"),
+        lambda d: d["stops"][0].update(paper=login),
+        lambda d: d["stops"][0].update(key_id="approval-desk"),
+        lambda d: d["stops"][0].update(name="Somebody Else"),
+        lambda d: d["stops"].clear(),
+    ):
+        document = json.loads(json.dumps(good))
+        change(document)
+        papers.write_text(json.dumps(document), "utf-8")
+        with pytest.raises(DeskError):
+            register.verify(folder)
+
+
 # --------------------------------------------------------------- the configuration
 
 
@@ -708,6 +883,7 @@ def config(tmp_path):
         ({"question_minutes": True}, "question_minutes"),
         ({"notify": {"body": {}}}, "address_environment_variable"),
         ({"folder": "desk"}, "absolute path"),
+        ({"stop": {"address": "https://book"}}, "token_environment_variable"),
     ],
 )
 def test_a_wrong_setting_ends_it(config, change, complaint):

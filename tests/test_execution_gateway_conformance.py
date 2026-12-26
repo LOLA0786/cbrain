@@ -572,6 +572,22 @@ def test_tampered_wire_bytes_are_refused():
     assert calls == [], "bytes not covered by the permit must never dispatch"
 
 
+@pytest.mark.parametrize("state", ["UNKNOWN", "UNCONFIRMED"])
+def test_an_effect_that_is_not_confirmed_is_not_executed(monkeypatch, state):
+    """A good closure proves what the target answered, and not that it did it."""
+    seal = Closer.seal
+
+    def refused(self, **said):
+        return seal(self, **said | {"effect_state": state, "response_status": "409"})
+
+    monkeypatch.setattr(Closer, "seal", refused)
+    gateway = build_gateway(Keyring(), MemoryConsumptionStore())
+    result = gateway.decide_and_execute(intent(), lambda arguments: {"refund_id": "x"})
+    assert result.status is ExecutionStatus.INDETERMINATE
+    assert result.reason == "target_answered:409"
+    assert result.tool_executed is None and result.retryable is False
+
+
 def test_in_process_transport_refuses_to_claim_independence():
     keys = Keyring()
     with pytest.raises(DispatchTransportError):

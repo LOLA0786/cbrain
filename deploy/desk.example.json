@@ -15,5 +15,10 @@
     "body": {
       "text": "Ek kaam aapki haan ka intezaar kar raha hai: {link}"
     }
+  },
+  "stop": {
+    "address": "https://vendor-book.internal.example:8460",
+    "token_environment_variable": "VENDOR_BOOK_STOP_TOKEN",
+    "ca": "/run/tls/ca.pem"
   }
 }

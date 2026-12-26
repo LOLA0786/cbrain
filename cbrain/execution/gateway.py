@@ -328,6 +328,15 @@ class PrivateVaultExecutionGateway:
                 decision_id=_decision_id(decision),
             )
 
+        if closure.get("effect_state") != "CONFIRMED":
+            # The target got the request and did not say that it did it.
+            return _indeterminate(
+                action,
+                f"target_answered:{closure.get('response_status')}",
+                True,
+                decision_id=_decision_id(decision),
+            )
+
         return GovernedExecution(
             status=ExecutionStatus.EXECUTED,
             request_id=action.request_id,

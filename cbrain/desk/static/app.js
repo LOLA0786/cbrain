@@ -19,6 +19,13 @@ const WORDS = {
     not_allowed: "Is phone ko abhi haan kehne ki ijaazat nahi hai. Office se poochein.", answered: "Is sawaal ka jawab ho chuka hai, ya samay nikal gaya.",
     all: "Poori jaankari", signed: "Haan kar chuke: {names}", waits: "Aapki haan mil gayi. {n} aur ki haan baaki hai.", needed: "{n} logon ki haan chahiye.",
     not_yours: "Yeh manzoori kisi aur ko deni hai.",
+    stop: "Sab roko", stop_ask: "Saari payments rokein?",
+    stop_what: "Koi file bank ke liye tayyar nahi hogi aur koi naya account nahi judega. Jis haan par kaam abhi nahi hua, woh khatam ho jaayegi.",
+    stop_again: "Dobara chalu karne ke liye {n} logon ki haan chahiye.", stop_yes: "Haan, sab roko", back: "Wapas",
+    stopped: "Sab ruka hua hai", stopped_by: "{name} ne roka, {time}",
+    unsure: "Abhi pakka nahi. Payment wala computer jawab nahi de raha. Office ko turant phone karke sab rukwayein. Hum koshish karte rahenge.",
+    bank: "Jo payment bank ja chuki hai woh isse nahi rukti. Uske liye turant bank ko phone karein, aur 1930 par bhi.",
+    STOPPED: "Sab rukne par band hua",
   },
   hi: {
     name: "हिन्दी", lang: "hi",
@@ -36,6 +43,13 @@ const WORDS = {
     not_allowed: "इस फ़ोन को अभी हाँ कहने की इजाज़त नहीं है। ऑफ़िस से पूछें।", answered: "इस सवाल का जवाब हो चुका है, या समय निकल गया।",
     all: "पूरी जानकारी", signed: "हाँ कर चुके: {names}", waits: "आपकी हाँ मिल गई। {n} और की हाँ बाक़ी है।", needed: "{n} लोगों की हाँ चाहिए।",
     not_yours: "यह मंज़ूरी किसी और को देनी है।",
+    stop: "सब रोको", stop_ask: "सारी पेमेंट रोकें?",
+    stop_what: "कोई फ़ाइल बैंक के लिए तैयार नहीं होगी और कोई नया खाता नहीं जुड़ेगा। जिस हाँ पर काम अभी नहीं हुआ, वह ख़त्म हो जाएगी।",
+    stop_again: "दोबारा चालू करने के लिए {n} लोगों की हाँ चाहिए।", stop_yes: "हाँ, सब रोको", back: "वापस",
+    stopped: "सब रुका हुआ है", stopped_by: "{name} ने रोका, {time}",
+    unsure: "अभी पक्का नहीं। पेमेंट वाला कंप्यूटर जवाब नहीं दे रहा। ऑफ़िस को तुरंत फ़ोन करके सब रुकवाएँ। हम कोशिश करते रहेंगे।",
+    bank: "जो पेमेंट बैंक जा चुकी है वह इससे नहीं रुकती। उसके लिए तुरंत बैंक को फ़ोन करें, और 1930 पर भी।",
+    STOPPED: "सब रुकने पर बंद हुआ",
   },
   en: {
     name: "English", lang: "en",
@@ -53,6 +67,13 @@ const WORDS = {
     not_allowed: "This phone may not say yes yet. Ask the office.", answered: "This question has its answer already, or its time is over.",
     all: "All details", signed: "Said yes: {names}", waits: "Your yes is in. {n} more to come.", needed: "{n} people have to say yes.",
     not_yours: "Somebody else has to approve this.",
+    stop: "Stop everything", stop_ask: "Stop all payments?",
+    stop_what: "No file will be made ready for the bank, and no new account is added. A yes that was not carried out yet ends.",
+    stop_again: "To start again, {n} people have to say yes.", stop_yes: "Yes, stop everything", back: "Back",
+    stopped: "Everything is stopped", stopped_by: "Stopped by {name}, {time}",
+    unsure: "Not certain yet. The computer for the payments does not answer. Phone the office at once and have everything stopped. We keep trying.",
+    bank: "A payment that has reached the bank is not stopped by this. Phone your bank at once, and 1930 too.",
+    STOPPED: "Ended when everything was stopped",
   },
 };
 
@@ -60,6 +81,8 @@ const view = document.getElementById("view");
 const text = new TextEncoder();
 let language = WORDS[remembered("language")] ? remembered("language") : "hinglish";
 let organisation = "";
+let stop = {}; // is there a switch, is it off, and how many put it on again
+let turn = 0; // what was on its way does not replace a screen that came later
 let screen = () => {};
 let timer = 0;
 
@@ -187,6 +210,14 @@ async function login() {
   });
 }
 
+async function stopEverything() {
+  const { nonce } = await api("nonce");
+  ({ stop } = await withKey(async (key) => {
+    const document = { spec: "cbrain-desk-stop/0.1", origin: location.origin, nonce };
+    return api("stop", { nonce, public_key: key.publicKey, signature: await key.sign(document) });
+  }));
+}
+
 async function answer(question, decision) {
   const { draft, request, artifact } = await api("draft", { request_id: question.request_id, decision, language });
   // The server wrote this paper. It has to say what this phone showed.
@@ -234,6 +265,13 @@ function show(...parts) {
   view.replaceChildren(...parts);
 }
 
+// Always in sight, on the screens that have a way back.
+function stopper(back) {
+  const here = back && stop.stopped === false;
+  document.getElementById("stop").replaceChildren(
+    ...(here ? [element("button", word("stop"), { type: "button", onclick: () => stopping(back) })] : []));
+}
+
 // Buttons rest while one of them works, and say what went wrong.
 function button(name, className, work) {
   return element("button", name, { type: "button", class: className, onclick: async (event) => {
@@ -255,6 +293,7 @@ function button(name, className, work) {
 
 function enrolling(code) {
   screen = () => enrolling(code);
+  stopper(null);
   const finish = async () => numbered((await enrol(code)).number);
   show(element("section", [
     element("h1", word("enrol")), element("p", word("enrolling", { org: organisation })),
@@ -280,10 +319,44 @@ function numbered(number) {
 
 function locked() {
   clearTimeout(timer);
+  turn += 1;
   screen = locked;
-  show(element("section", [
+  show(...stopped(), element("section", [
     element("h1", organisation), element("p", word("opening")),
     element("div", button(word("open"), "yes", enter), { class: "choose" }),
+  ]));
+  stopper(locked);
+}
+
+// How it stands. By whom is told only to those who are in.
+function stopped() {
+  if (!stop.stopped) return [];
+  const time = new Intl.DateTimeFormat(language === "hi" ? "hi-IN" : "en-IN", { dateStyle: "medium", timeStyle: "short" });
+  return [element("section", [
+    element("h1", word("stopped")),
+    ...(stop.by ? [element("p", word("stopped_by", { name: visible(stop.by), time: time.format(stop.at * 1000) }), { class: "soft" })] : []),
+    ...(stop.sure ? [] : [element("p", word("unsure"), { class: "bad" })]),
+    element("p", word("bank"), { class: "note" }),
+  ], { class: "stopped" })];
+}
+
+function stopping(back) {
+  clearTimeout(timer);
+  turn += 1;
+  screen = () => stopping(back);
+  stopper(null);
+  show(element("section", [
+    element("h1", word("stop_ask")), element("p", word("stop_what")),
+    ...(stop.needed > 1 ? [element("p", word("stop_again", { n: stop.needed }))] : []),
+    element("p", word("bank"), { class: "note" }),
+    element("div", [
+      button(word("stop_yes"), "halt", async () => {
+        await stopEverything();
+        last = "";
+        await back();
+      }),
+      button(word("back"), "no", back),
+    ], { class: "choose" }),
   ]));
 }
 
@@ -295,9 +368,12 @@ async function enter() {
 let last = "";
 async function refresh() {
   clearTimeout(timer);
+  const mine = turn += 1;
   const answer = await api("questions", { language });
+  if (mine !== turn) return;
   screen = refresh;
-  const now = canonical([language, answer.waiting.map((q) => [q.request_id, q.again, q.signed_by]), answer.recent]);
+  stop = answer.stop;
+  const now = JSON.stringify([language, answer.waiting.map((q) => [q.request_id, q.again, q.signed_by]), answer.recent, stop]);
   if (now !== last || !view.querySelector("[data-open]")) {
     last = now;
     list(answer);
@@ -308,8 +384,10 @@ async function refresh() {
 }
 
 function list({ waiting, recent, now }) {
-  const parts = waiting.map((question) => asking(question, now));
-  if (!waiting.length) {
+  const parts = [...stopped(), ...waiting.map((question) => asking(question, now))];
+  if (!waiting.length && stop.stopped) {
+    parts[0].setAttribute("data-open", "");
+  } else if (!waiting.length) {
     parts.push(element("section", [element("h1", word("none")), element("p", word("noneWhy"), { class: "soft" })], { "data-open": "" }));
   }
   if (recent.length) {
@@ -317,6 +395,7 @@ function list({ waiting, recent, now }) {
       element("li", [element("strong", word(one.state)), one.ask], { class: one.state })), { class: "past" })]));
   }
   show(...parts);
+  stopper(refresh);
   // What moved under a thumb must not catch its tap.
   const fresh = [...view.querySelectorAll("button")];
   fresh.forEach((one) => { one.disabled = true; });
@@ -387,7 +466,7 @@ function languages() {
 
 async function start() {
   languages();
-  ({ organisation } = await api("hello"));
+  ({ organisation, stop } = await api("hello"));
   document.getElementById("organisation").textContent = organisation;
   document.title = organisation;
   const code = /^#enrol=([\w-]+)$/.exec(location.hash)?.[1];

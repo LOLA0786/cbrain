@@ -90,6 +90,13 @@ def main() -> int:
             say(f"9. Ab khud: {changed} ko TextEdit mein badlein aur save karein.")
             while input("   Phir Enter dabayein (band karne ke liye q): ") != "q":
                 office.command("check", str(changed), "--wait", "2")
+            say("10. Maan lo chor andar hai. Page par upar 'Sab roko' dabayein.")
+            input("    Fingerprint ke baad yahan Enter dabayein: ")
+            office.command("check", str(good))
+            say(
+                "Sahi file bhi ruk gayi. Dobara chalu karne ke liye do logon ki haan"
+                " chahiye,\nisliye demo yahin khatam."
+            )
     return 0
 
 

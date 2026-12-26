@@ -11,13 +11,19 @@ from __future__ import annotations
 import csv
 import io
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from cbrain.desk.people import DeskError, People, fingerprint, key_id_of
+from cbrain.desk.people import (
+    STOP_SPEC,
+    DeskError,
+    People,
+    fingerprint,
+    key_id_of,
+)
 from cbrain.execution.approval import ApprovalError, SqliteApprovals
 
 SPEC = "cbrain-approval-register/0.1"
@@ -49,6 +55,7 @@ _RESULTS = {
     "RUNNING": "approved, being carried out",
     "EXPIRED": "too late, not done",
     "UNKNOWN": "NOT KNOWN whether it was done",
+    "STOPPED": "not done, everything was stopped",
 }
 
 
@@ -78,6 +85,16 @@ def export(
                 "decision_id": decision,
             }
         )
+    stops = [
+        {
+            "at": at,
+            "device": person.device,
+            "name": person.name,
+            "key_id": person.key_id,
+            "paper": paper,
+        }
+        for person, at, paper in people.stops(since, until)
+    ]
     folder.mkdir(parents=True)
     document = {
         "spec": SPEC,
@@ -86,13 +103,14 @@ def export(
         "to": _time(until),
         "approvers": people.everyone(),
         "papers": papers,
+        "stops": stops,
     }
     (folder / "papers.json").write_text(
         json.dumps(document, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     # With the mark at the start, Excel reads Hindi and ₹ as they are.
-    (folder / "register.csv").write_text(_register(papers), encoding="utf-8-sig")
-    return len(papers)
+    (folder / "register.csv").write_text(_register(document), encoding="utf-8-sig")
+    return len(papers) + len(stops)
 
 
 def verify(folder: Path) -> tuple[int, str]:
@@ -102,9 +120,11 @@ def verify(folder: Path) -> tuple[int, str]:
         document = json.loads((folder / "papers.json").read_text(encoding="utf-8"))
         shown = (folder / "register.csv").read_text(encoding="utf-8-sig")
         papers, bundle = document["papers"], document["approvers"]
-        for line, paper in enumerate(papers, 2):
-            _check(paper, bundle, f"line {line} of the register")
-        if _register(papers) != shown:
+        for number, paper in enumerate(papers, 1):
+            _check(paper, bundle, f"paper {number}")
+        for number, stop in enumerate(document["stops"], 1):
+            _check_stop(stop, bundle, f"stop {number}")
+        if _register(document) != shown:
             raise DeskError("the register does not say what the papers say")
         for key in bundle["keys"]:
             # The root key has signed for this name of the phone's key, and the name
@@ -116,7 +136,19 @@ def verify(folder: Path) -> tuple[int, str]:
         root = fingerprint(bundle["keys"][0]["public_key"])
     except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
         raise DeskError(f"the folder is damaged: {type(exc).__name__}: {exc}") from exc
-    return len(papers), root
+    return len(papers) + len(document["stops"]), root
+
+
+def _check_stop(stop: Mapping[str, Any], bundle: Mapping[str, Any], where: str) -> None:
+    keys = {key["key_id"]: key["public_key"] for key in bundle["keys"]}
+    try:
+        if stop["paper"]["spec"] != STOP_SPEC:
+            raise ValueError("this paper stops nothing")
+        import_module("agent_dna.authority_v01").verify_document_signature(
+            stop["paper"], signature_field="signature", public_key=keys[stop["key_id"]]
+        )
+    except Exception as exc:
+        raise DeskError(f"{where}: the signature is not good") from exc
 
 
 def _check(paper: Mapping[str, Any], bundle: Mapping[str, Any], where: str) -> None:
@@ -156,13 +188,29 @@ def _check(paper: Mapping[str, Any], bundle: Mapping[str, Any], where: str) -> N
         raise DeskError(f"{where}: the signature is for something else")
 
 
-def _register(papers: Sequence[Mapping[str, Any]]) -> str:
+def _register(document: Mapping[str, Any]) -> str:
+    keys = {key["key_id"]: key["principal"] for key in document["approvers"]["keys"]}
+    rows = [(paper["answered_at"], _row(paper)) for paper in document["papers"]]
+    rows += [(stop["at"], _stop_row(stop, keys)) for stop in document["stops"]]
     out = io.StringIO()
     writer = csv.DictWriter(out, COLUMNS, lineterminator="\n")
     writer.writeheader()
-    for paper in papers:
-        writer.writerow({k: _cell(v) for k, v in _row(paper).items()})
+    for _, row in sorted(rows, key=lambda row: row[0]):
+        writer.writerow({k: _cell(v) for k, v in row.items()})
     return out.getvalue()
+
+
+def _stop_row(stop: Mapping[str, Any], keys: Mapping[str, str]) -> dict[str, str]:
+    return {
+        "time": _time(stop["at"]),
+        "answer": "STOP",
+        "person": stop["name"],
+        "login": keys[stop["key_id"]],
+        "phone": stop["device"],
+        "phone_key": stop["key_id"],
+        "question": "Stop everything",
+        "result": "stopped",
+    }
 
 
 def _row(paper: Mapping[str, Any]) -> dict[str, str]:
