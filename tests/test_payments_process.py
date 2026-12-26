@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -24,8 +25,10 @@ from payments_world import (
     STRANGE,
     Account,
     PaymentsWorld,
+    example,
     payment_file,
 )
+from sidecar_world import ORG, free_port, process
 
 from cbrain.deploy import gateway as gateway_file
 from cbrain.desk import register
@@ -259,7 +262,44 @@ def test_the_check_cannot_write_into_the_book(world):
     )
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(request, context=world.certificates.client(None))
+    refused.value.close()
     assert refused.value.code == 401
+
+
+@pytest.mark.parametrize("server", ("vendor book", "desk"))
+def test_a_line_that_stays_open_does_not_hold_up_a_restart(world, tmp_path, server):
+    """Whoever reaches the port can open one, without a token."""
+    if server == "desk":
+        program = "cbrain.desk.cli"
+        config = example("desk.example.json") | {
+            "organisation_id": ORG,
+            "folder": str(world.folder / "desk"),
+            "approvals": str(tmp_path / "approvals.db"),
+            "wording": str(world.folder / "wording.json"),
+        }
+        for part in ("notify", "approval_policy", "stop"):
+            del config[part]
+    else:
+        program = "cbrain.payments.book_cli"
+        config = example("vendor-book.example.json")
+        config["database"] = str(tmp_path / "book.db")
+    config["listen"] = {"host": "127.0.0.1", "port": (port := free_port())}
+    config["tls"] = {
+        "certificate": world.certificates.path("accounts.pem"),
+        "key": world.certificates.path("accounts.key"),
+    }
+    path = tmp_path / "server.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    tokens = {
+        f"VENDOR_BOOK_{name}_TOKEN": name * 9 for name in ("READ", "WRITE", "STOP")
+    }
+    command = ["-m", program, "serve", str(path)]
+    with process(command, port, tokens, tmp_path / "server.log") as running:
+        line = socket.create_connection(("127.0.0.1", port), 5)
+        tls = world.certificates.client(None)
+        with tls.wrap_socket(line, server_hostname="localhost"):
+            running.terminate()
+            running.wait(15)
 
 
 def test_the_runner_does_what_was_signed(world):
@@ -719,6 +759,7 @@ def test_nobody_starts_it_again_without_the_two(world):
         )
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(request, context=world.certificates.client(None))
+        refused.value.close()
         assert refused.value.code == 401
     assert restart_intent(world, stop).status.value == "REVIEW_REQUIRED"
     assert restart_intent(world, "no number").status.value == "BLOCKED"

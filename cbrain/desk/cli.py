@@ -147,6 +147,7 @@ def serve(config: Config) -> None:
             access_log=False,
             server_header=False,
             log_level="warning",
+            timeout_graceful_shutdown=5,  # a line left open would take 30 s
         )
     finally:
         stop.set()

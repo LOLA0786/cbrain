@@ -84,6 +84,10 @@ class Phone:
             words, timeout=seconds * 1000
         )
 
+    def is_offered(self, name: str, seconds: float = 15) -> None:
+        button = self.page.get_by_role("button", name=name, exact=True)
+        playwright_api.expect(button).to_be_visible(timeout=seconds * 1000)
+
     def sees_no_more(self, words: str, seconds: float = 15) -> None:
         playwright_api.expect(self.page.locator("main")).not_to_contain_text(
             words, timeout=seconds * 1000

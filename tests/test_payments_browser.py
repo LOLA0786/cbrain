@@ -147,7 +147,7 @@ def test_one_finger_stops_and_two_phones_start_again(office, capsys):
     cfo.tap("Haan, dobara chalu karo")
     assert office.command("restart", "--wait", "1") == 0
     cfo.sees("Ho gaya")
-    assert cfo.page.get_by_role("button", name="Sab roko").count() == 1
+    cfo.is_offered("Sab roko")  # the desk looks at the book every other second
     assert check(office, known) == 0
 
 

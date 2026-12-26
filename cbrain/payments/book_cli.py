@@ -102,6 +102,7 @@ def _run(args: argparse.Namespace) -> None:
         access_log=False,
         server_header=False,
         log_level="warning",
+        timeout_graceful_shutdown=5,  # a line left open would take 30 s
     )
 
 
