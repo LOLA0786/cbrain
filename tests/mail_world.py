@@ -4,6 +4,7 @@ Never imported by cbrain/.
 
 from __future__ import annotations
 
+import grp
 import os
 import pwd
 import shutil
@@ -40,7 +41,8 @@ class MailServer:
         self.maildir = folder / "Maildir"
         self._count = 0
         self.empty()
-        group = "nogroup" if me.pw_uid == 0 else me.pw_name
+        # Its name is not always the user's, for example on GitHub's machines.
+        group = grp.getgrgid(self.owner.pw_gid).gr_name
         (folder / "dovecot.conf").write_text(
             f"""
 base_dir = {folder}/run
