@@ -21,6 +21,21 @@ The desk knows the public half only, and PrivateVault verifies the signature as 
 Before the fingerprint, the phone checks that the paper it is to sign holds the action
 and the text that it showed. The values on the screen come from the action itself.
 
+## A guard's warning
+
+PrivateVault may hold an action because a guard has reported something about it
+([its guide](https://github.com/LOLA0786/privatevault-agent-dna/blob/master/docs/GUARDS.md)).
+The page shows the warning above everything else, in the operator's sentence, never in
+words from a mail or from the guard.
+
+- The yes is signed for exactly the warnings on the screen. The phone works out their
+  digest itself, and signs nothing if the desk's paper names another one.
+- A warning that comes after a yes ends that yes, and whoever has signed is asked again.
+  A no counts whatever has come since.
+- The auditor's register has a column for the warnings, and `verify` checks them.
+
+The page's own words around a warning are in English in all three languages.
+
 ## Set it up
 
 ```bash

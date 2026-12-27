@@ -15,6 +15,7 @@ import pytest
 from sidecar_world import AGENT, HOLD, ORG, World, free_port, process
 
 from cbrain import ActionIntent
+from cbrain.adapters.privatevault_http import PrivateVaultHttpTransport
 from cbrain.desk.cli import main as desk_command
 from cbrain.desk.people import People
 from cbrain.execution.approval import run_approved
@@ -94,9 +95,28 @@ class Phone:
         )
 
 
+WARNING = "A mail that the vendor did not send asked for this."
+
+
 class DeskWorld(World):
     """`World`, where the owner approves on a phone and in no other way."""
 
+    guards = (
+        {
+            "id": "mail-guard",
+            "mode": "enforce",
+            "covers": ["hold-a-vendor"],
+            "silent_after_seconds": 3600,
+            "most_open": 50,
+            "codes": {
+                "MAIL_NOT_FROM_THE_VENDOR": {
+                    "about": "vendor",
+                    "then": "hold",
+                    "says": WARNING,
+                }
+            },
+        },
+    )
     desk_environment: Mapping[str, str] = {}
 
     def __init__(self, folder: Path, port: int = 0, origin: str = "") -> None:
@@ -145,6 +165,17 @@ class DeskWorld(World):
         phone.tap("Ek baar aur fingerprint")
         phone.sees("Yeh number office ko batayein")
         return phone.page.locator(".number").inner_text()
+
+    def report(self, *vendors: str) -> None:
+        """What the guard sends to PrivateVault. Without a vendor: "I have looked"."""
+        code, key = "MAIL_NOT_FROM_THE_VENDOR", self.settings.api_keys["mail-guard"]
+        findings = [{"code": code, "about": [vendor]} for vendor in vendors]
+        answer = PrivateVaultHttpTransport(
+            base_url=f"http://127.0.0.1:{self.ports['privatevault']}",
+            headers_provider=lambda: {"X-API-Key": key},
+            allow_insecure_localhost=True,
+        ).post_json("/v1/guards/findings", {"findings": findings})
+        assert answer.status_code == 202, answer
 
     def propose(self, request_id: str, **changed: Any) -> str:
         """The guard wants to hold a vendor, and asks."""

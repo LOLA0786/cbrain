@@ -13,6 +13,7 @@ from payments_world import STOP, PaymentsWorld
 
 class Office(DeskWorld, PaymentsWorld):
     desk_environment = {"VENDOR_BOOK_STOP_TOKEN": STOP}
+    guards = ()
 
     def __init__(self, folder: Path, port: int = 0, origin: str = "") -> None:
         super().__init__(folder, port, origin)

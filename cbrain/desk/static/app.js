@@ -65,6 +65,7 @@ const WORDS = {
     different: "What was shown and what was to be signed differ. Nothing was signed. Tell the office.", offline: "No internet. Please try again.",
     old_link: "This link is too old, or was used already. Ask the office for a new one.", late: "This took too long. Please try again.",
     not_allowed: "This phone may not say yes yet. Ask the office.", answered: "This question has its answer already, or its time is over.",
+    warned: "Warning", warned_since: "Known since {time}", warned_yes: "Your yes says that you have read this.", warned_late: "This came after the first yes, so you are asked again.", new_warning: "A new warning has just come. Please read it, then answer again.",
     all: "All details", signed: "Said yes: {names}", waits: "Your yes is in. {n} more to come.", needed: "{n} people have to say yes.",
     not_yours: "Somebody else has to approve this.",
     stop: "Stop everything", stop_ask: "Stop all payments?",
@@ -223,10 +224,15 @@ async function answer(question, decision) {
   // The server wrote this paper. It has to say what this phone showed.
   const action = await digest(question.action);
   const shown = await digest(question.presentation);
+  // For a warning on the screen, and only for that one, PrivateVault takes the yes.
+  const { warnings } = question.presentation;
+  const named = warnings.length
+    ? await digest({ spec: "pv-guard-findings/0.1", findings: warnings }) : "sha256:" + "0".repeat(64);
   const same = canonical(request.action) === canonical(question.action)
     && request.request_id === question.request_id && artifact.request_id === question.request_id
     && request.action_digest === action && artifact.action_digest === action
     && request.presentation_digest === shown && artifact.presentation_digest === shown
+    && request.decision_input_digest === named && artifact.decision_input_digest === named
     && artifact.approval_request_digest === await digest(request)
     && artifact.decision === decision;
   if (!same) throw new Told("different");
@@ -235,9 +241,11 @@ async function answer(question, decision) {
 
 // ------------------------------------------------------------------- the screens
 
-const spoken = (error) => WORDS[language][error instanceof Told ? error.message : error.code] ?? error.message;
+// What was never put into the other two languages is said in English.
+const phrase = (name) => WORDS[language][name] ?? WORDS.en[name];
+const spoken = (error) => phrase(error instanceof Told ? error.message : error.code) ?? error.message;
 const word = (name, values = {}) =>
-  WORDS[language][name].replace(/\{(\w+)\}/g, (_, key) => values[key]);
+  phrase(name).replace(/\{(\w+)\}/g, (_, key) => values[key]);
 
 function element(tag, content, attributes = {}) {
   const made = document.createElement(tag);
@@ -373,11 +381,15 @@ async function refresh() {
   if (mine !== turn) return;
   screen = refresh;
   stop = answer.stop;
-  const now = JSON.stringify([language, answer.waiting.map((q) => [q.request_id, q.again, q.signed_by]), answer.recent, stop]);
+  const now = JSON.stringify([language, answer.waiting.map((q) => [q.request_id, q.again, q.signed_by, q.presentation.warnings]), answer.recent, stop]);
   if (now !== last || !view.querySelector("[data-open]")) {
     last = now;
     list(answer);
   }
+  later();
+}
+
+function later() {
   timer = setTimeout(() => refresh().catch((error) => {
     if (error.status) locked(); else timer = setTimeout(() => refresh().catch(locked), 5000);
   }), 2000);
@@ -402,6 +414,20 @@ function list({ waiting, recent, now }) {
   setTimeout(() => fresh.forEach((one) => { one.disabled = false; }), 700);
 }
 
+// The operator's sentence for what a guard has found. It stands above everything else.
+function warningsOf({ warnings }, late) {
+  if (!warnings.length) return [];
+  const time = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" });
+  return [element("div", [
+    element("h2", word("warned")),
+    ...warnings.flatMap(({ says, since }) => [
+      element("p", visible(says)),
+      ...(since ? [element("p", word("warned_since", { time: time.format(new Date(since)) }), { class: "soft" })] : []),
+    ]),
+    element("p", word(late ? "warned_late" : "warned_yes"), { class: "soft" }),
+  ], { class: "warned", role: "alert" })];
+}
+
 function asking(question, now) {
   const { presentation, action } = question;
   const labels = Object.fromEntries(presentation.signed.map(([name, label]) => [name, label]));
@@ -421,14 +447,22 @@ function asking(question, now) {
   const missing = question.needed - question.signed_by.length;
   const decide = (decision) => async () => {
     clearTimeout(timer);
-    await answer(question, decision);
+    turn += 1;  // a look that is on its way must not redraw this either
+    try {
+      await answer(question, decision);
+    } catch (error) {
+      if (error.status !== 401) later();
+      throw error;
+    }
     last = "";
     await refresh();
   };
+  const late = presentation.warnings.length && question.again.includes("APPROVAL_FINDINGS_MISMATCH");
   const no = button(presentation.no, "no", decide("DENY"));
   return element("section", [
     element("h1", presentation.ask),
-    ...(question.again ? [element("p", word("retry"), { class: "bad" }), element("p", question.again, { class: "soft" })] : []),
+    ...warningsOf(presentation, late),
+    ...(question.again && !late ? [element("p", word("retry"), { class: "bad" }), element("p", question.again, { class: "soft" })] : []),
     ...(question.signed_by.length ? [element("p", word("signed", { names: question.signed_by.join(", ") }), { class: "yes-said" })] : []),
     ...(question.yours ? [element("p", word("waits", { n: Math.max(1, missing) }), { class: "note" })]
       : presentation.note ? [element("p", presentation.note, { class: "note" })] : []),

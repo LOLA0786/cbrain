@@ -11,6 +11,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Any
 
 from cbrain.deploy import strict
@@ -18,7 +19,7 @@ from cbrain.deploy.config import ConfigurationError
 from cbrain.execution.approval import Question
 
 LANGUAGES = ("hinglish", "hi", "en")
-PRESENTATION_SPEC = "cbrain-presentation/0.1"
+PRESENTATION_SPEC = "cbrain-presentation/0.2"
 _PLACE = re.compile(r"\{(\w+)(?::(\w+))?\}")
 _UNKNOWN = {
     "hinglish": ("Yeh kaam karne dein: {capability}?", "Haan, karne do", "Nahi"),
@@ -125,6 +126,9 @@ class Wording:
             "yes": yes,
             "no": no,
             "note": note,
+            # As PrivateVault gave them. The phone works out from this list what the
+            # signature has to name.
+            "warnings": [asdict(one) for one in question.warnings],
             "agent": visible(question.intent.agent_id),
             "main": entry.get("main", []),
             # The phone puts the signed values into these forms by itself.

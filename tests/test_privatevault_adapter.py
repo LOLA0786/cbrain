@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 import pytest
@@ -190,6 +191,49 @@ def test_rejects_status_decision_contradiction(
         PrivateVaultProtocolError,
         match="contradicts",
     ):
+        client.decide(action())
+
+
+FINDING = {
+    "finding_id": "f-1",
+    "guard": "mail-guard",
+    "code": "ACCOUNT_CAME_BY_MAIL",
+    "says": "This account came by mail.",
+    "since": "2026-12-27T09:00:00Z",
+}
+
+
+def held(findings: Any) -> HttpJsonResponse:
+    body = dict(response("require_approval", 202).body)
+    return HttpJsonResponse(202, body | {"guard_findings": findings})
+
+
+def test_the_guards_findings_come_with_a_held_action():
+    unsaid = FINDING | {"finding_id": "f-2", "since": None}
+    answer = held({"digest": "sha256:0", "findings": [FINDING, unsaid]})
+    result = PrivateVaultDecisionClient(FakeTransport(answer)).decide(action())
+    assert [asdict(warning) for warning in result.warnings] == [FINDING, unsaid]
+
+
+@pytest.mark.parametrize(
+    "findings",
+    [
+        "none",
+        [FINDING],
+        {},
+        {"findings": []},
+        {"findings": {"f-1": FINDING}},
+        {"findings": ["f-1"]},
+        {"findings": [FINDING | {"severity": "high"}]},
+        {"findings": [{k: v for k, v in FINDING.items() if k != "since"}]},
+        {"findings": [FINDING | {"says": ""}]},
+        {"findings": [FINDING | {"says": 5}]},
+        {"findings": [FINDING | {"since": 5}]},
+    ],
+)
+def test_a_warning_that_cannot_be_shown_whole_is_no_answer(findings):
+    client = PrivateVaultDecisionClient(FakeTransport(held(findings)))
+    with pytest.raises(PrivateVaultProtocolError, match="warning"):
         client.decide(action())
 
 

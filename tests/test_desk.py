@@ -15,18 +15,19 @@ import pytest
 from cbrain import ActionIntent
 from cbrain.adapters.privatevault import (
     DecisionBinding,
+    GuardWarning,
     PrivateVaultDecision,
     PrivateVaultVerdict,
 )
 from cbrain.deploy.config import ConfigurationError
-from cbrain.desk import register
+from cbrain.desk import people, register
 from cbrain.desk.cli import load, main
 from cbrain.desk.notify import Notifier, post_to
 from cbrain.desk.people import STOP_SPEC, DeskError, People, number_of
 from cbrain.desk.rules import Rules
 from cbrain.desk.stop import Switch
 from cbrain.desk.wording import Wording, duration, fill, rupees, visible
-from cbrain.execution.approval import QuestionState, SqliteApprovals
+from cbrain.execution.approval import ApprovalError, QuestionState, SqliteApprovals
 from cbrain.payments.accounts import PaymentDataError
 from cbrain.payments.book import Stop
 
@@ -132,7 +133,12 @@ class Office:
         assert phone.login().json() == {"name": "Mr Sharma"}
         return phone
 
-    def ask(self, request_id: str = "r-1", **arguments: Any) -> ActionIntent:
+    def ask(
+        self,
+        request_id: str = "r-1",
+        warnings: tuple[GuardWarning, ...] = (),
+        **arguments: Any,
+    ) -> ActionIntent:
         values = ARGUMENTS | arguments
         intent = ActionIntent.capture(
             request_id=request_id,
@@ -167,6 +173,7 @@ class Office:
             "by policy",
             request_id,
             b"{}",
+            warnings,
         )
         self.approvals.ask(intent, binding, decision)
         return intent
@@ -207,6 +214,117 @@ def test_what_the_phone_signs_is_what_privatevault_wants(office):
     assert report.ok, report.failures
     assert kept["artifact"]["approver_principal"] == OWNER
     assert json.loads(seen) == question["presentation"]
+
+
+MAILED = GuardWarning(
+    "f-1", "mail-guard", "ACCOUNT_CAME_BY_MAIL", "It came by mail.", None
+)
+OTHER = GuardWarning(
+    "f-2", "mail-guard", "SENDER", "=Not the vendor", "2026-12-26T09:00:00Z"
+)
+
+
+def test_the_signature_names_the_warnings_that_were_shown(office):
+    office.ask(warnings=(MAILED, OTHER))
+    phone = office.phone()
+    (question,) = phone.post("questions", {"language": "en"}).json()["waiting"]
+    shown = question["presentation"]["warnings"]
+    assert [warning["says"] for warning in shown] == [MAILED.says, OTHER.says]
+    draft = phone.draft().json()
+    # PrivateVault's own function: it compares with this.
+    wanted = pytest.importorskip("agent_dna.guards.gate").findings_digest(shown)
+    assert draft["request"]["decision_input_digest"] == wanted
+    assert draft["artifact"]["decision_input_digest"] == wanted
+    assert phone.answer(draft).json() == {"state": "APPROVED"}
+
+
+def test_who_signed_before_the_warning_is_asked_again(bank, office):
+    owner, second, _ = bank
+    first = office.approvals.question("r-1")
+    assert owner.answer(owner.draft().json()).json() == {"state": "WAITING"}
+    late = second.draft().json()
+
+    office.now += 60
+    office.ask()  # the agent tries again, and nothing is new
+    assert office.approvals.question("r-1").signed_by == (OWNER,)
+    assert office.approvals.question("r-1").expires_at == first.expires_at
+
+    office.ask(warnings=(MAILED,))
+    question = office.approvals.question("r-1")
+    assert (question.signed_by, question.warnings) == ((), (MAILED,))
+    # What was on a screen before that is not what they would sign for now.
+    refused = second.answer(late)
+    assert (refused.status_code, refused.json()["code"]) == (409, "new_warning")
+    assert office.approvals.question("r-1").signed_by == ()
+
+    for phone, state in ((second, "WAITING"), (owner, "APPROVED")):
+        assert phone.answer(phone.draft().json()).json() == {"state": state}
+
+
+def test_a_no_counts_whatever_has_come_since(office):
+    office.ask()
+    phone = office.phone()
+    late = phone.draft(decision="DENY").json()
+    office.ask(warnings=(MAILED,))
+    assert phone.answer(late).json() == {"state": "REFUSED"}
+
+
+def test_a_warning_does_not_open_what_was_answered(office):
+    office.ask()
+    phone = office.phone()
+    phone.answer(phone.draft(decision="DENY").json())
+    with pytest.raises(ApprovalError, match="REFUSED"):
+        office.ask(warnings=(MAILED,))
+    assert office.approvals.question("r-1").warnings == ()
+
+
+def test_the_auditor_reads_the_warnings_too(office, tmp_path):
+    office.ask(warnings=(MAILED, OTHER))
+    phone = office.phone()
+    phone.answer(phone.draft().json())
+    folder = tmp_path / "out"
+    register.export(
+        office.people, office.approvals, folder, since=0, until=office.now + 1
+    )
+    with open(folder / "register.csv", encoding="utf-8-sig", newline="") as file:
+        (row,) = csv.DictReader(file)
+    assert row["warnings"] == "It came by mail.; =Not the vendor"
+    assert register.verify(folder)[0] == 1
+
+    # As if this folder came from before there were warnings, to hide them.
+    papers = folder / "papers.json"
+    document = json.loads(papers.read_text("utf-8"))
+    document["spec"] = "cbrain-approval-register/0.1"
+    papers.write_text(json.dumps(document), "utf-8")
+    with pytest.raises(DeskError, match="does not show"):
+        register.verify(folder)
+
+
+def test_a_desk_that_hid_from_the_phone_what_it_signs_for_is_found_out(
+    office, tmp_path, monkeypatch
+):
+    office.ask(warnings=(MAILED,))
+    phone = office.phone()
+    with monkeypatch.context() as patch:
+        patch.setattr(people, "warnings_digest", lambda _: "sha256:" + "0" * 64)
+        phone.answer(phone.draft().json())
+    folder = tmp_path / "out"
+    register.export(
+        office.people, office.approvals, folder, since=0, until=office.now + 1
+    )
+    with pytest.raises(DeskError, match="other warnings"):
+        register.verify(folder)
+
+
+def test_a_folder_from_before_the_warnings_is_still_good(office, tmp_path):
+    folder = tmp_path / "out"
+    register.export(office.people, office.approvals, folder, since=0, until=office.now)
+    papers, table = folder / "papers.json", folder / "register.csv"
+    document = json.loads(papers.read_text("utf-8"))
+    document["spec"] = "cbrain-approval-register/0.1"
+    papers.write_text(json.dumps(document), "utf-8")
+    table.write_text(table.read_text("utf-8").replace("warnings,", ""), "utf-8")
+    assert register.verify(folder)[0] == 0
 
 
 def test_a_no_is_signed_too_and_ends_the_question(office):
@@ -273,12 +391,14 @@ def test_a_question_from_before_there_were_two_signatures_is_still_read(office):
     with sqlite3.connect(path) as db:
         # As the first version wrote it: one approval and no decision.
         db.execute("ALTER TABLE approval_questions DROP COLUMN decision_id")
+        db.execute("ALTER TABLE approval_questions DROP COLUMN warnings")
         db.execute(
             "UPDATE approval_questions SET approval=json_extract(approval,'$[0]')"
         )
     again = SqliteApprovals(path, ttl_seconds=60, clock=lambda: office.now)
     question = again.question("r-1")
     assert (question.signed_by, question.decision_id) == ((OWNER,), None)
+    assert question.warnings == ()
 
 
 # ------------------------------------------------------------- who may see what

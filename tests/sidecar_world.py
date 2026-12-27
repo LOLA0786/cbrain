@@ -205,6 +205,8 @@ def process(
 class World:
     """`approvers` is the bundle of who may approve. Without it, `sign` is."""
 
+    guards: tuple[Mapping[str, Any], ...] = ()
+
     def __init__(
         self,
         folder: Path,
@@ -232,10 +234,20 @@ class World:
                     "transport": "https",
                     "destination": "accounts",
                     "operation": OPERATION,
-                    "parameters_schema": {"type": "object"},
+                    "parameters_schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "vendor_id": {"type": "string"},
+                            "vendor_name": {"type": "string"},
+                            "minutes": {"type": "integer"},
+                        },
+                    },
                     "moves": False,
+                    "names": {"vendor": ["vendor_id"]},
                 }
             ],
+            guards=self.guards,
         )
         for name in ("witness", "closure"):
             key = getattr(self.settings.keyring, name)

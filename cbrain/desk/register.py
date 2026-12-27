@@ -23,10 +23,12 @@ from cbrain.desk.people import (
     People,
     fingerprint,
     key_id_of,
+    warnings_digest,
 )
 from cbrain.execution.approval import ApprovalError, SqliteApprovals
 
-SPEC = "cbrain-approval-register/0.1"
+SPEC = "cbrain-approval-register/0.2"
+_BEFORE_WARNINGS = "cbrain-approval-register/0.1"
 COLUMNS = (
     "time",
     "answer",
@@ -42,6 +44,7 @@ COLUMNS = (
     "approved_up_to",
     "to_be_paid",
     "paid_in_30_days_before",
+    "warnings",
     "question",
     "result",
     "privatevault_decision",
@@ -159,6 +162,8 @@ def _check(paper: Mapping[str, Any], bundle: Mapping[str, Any], where: str) -> N
     seen = authority.sha256_digest(paper["presentation"])
     if seen != artifact["presentation_digest"]:
         raise DeskError(f"{where}: the text is not the one that was signed")
+    if artifact["decision_input_digest"] != warnings_digest(paper["presentation"]):
+        raise DeskError(f"{where}: signed for other warnings than those on the screen")
     if artifact["decision"] == "APPROVE":
         report = approval_v01.verify_approval_for_execution(
             request, artifact, bundle, receipt, at_time=artifact["decided_at"]
@@ -193,7 +198,12 @@ def _register(document: Mapping[str, Any]) -> str:
     rows = [(paper["answered_at"], _row(paper)) for paper in document["papers"]]
     rows += [(stop["at"], _stop_row(stop, keys)) for stop in document["stops"]]
     out = io.StringIO()
-    writer = csv.DictWriter(out, COLUMNS, lineterminator="\n")
+    columns = list(COLUMNS)
+    if document["spec"] == _BEFORE_WARNINGS:  # a folder from before stays good
+        columns.remove("warnings")
+        if any(row.pop("warnings", "") for _, row in rows):
+            raise DeskError("there are warnings that the register does not show")
+    writer = csv.DictWriter(out, columns, lineterminator="\n")
     writer.writeheader()
     for _, row in sorted(rows, key=lambda row: row[0]):
         writer.writerow({k: _cell(v) for k, v in row.items()})
@@ -236,6 +246,7 @@ def _row(paper: Mapping[str, Any]) -> dict[str, str]:
         "approved_up_to": signed.get("up_to_paise", ""),
         "to_be_paid": said.get("to_be_paid", ""),
         "paid_in_30_days_before": said.get("went_before", ""),
+        "warnings": "; ".join(one["says"] for one in seen.get("warnings", [])),
         "question": seen["ask"],
         "result": _RESULTS[paper["result"]],
         "privatevault_decision": paper["decision_id"] or "",

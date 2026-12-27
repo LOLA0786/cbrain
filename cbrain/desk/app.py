@@ -30,6 +30,7 @@ from cbrain.desk.stop import Switch
 from cbrain.desk.wording import LANGUAGES, Wording
 from cbrain.execution.approval import (
     ApprovalError,
+    NewWarning,
     Question,
     QuestionState,
     SqliteApprovals,
@@ -284,6 +285,7 @@ class Desk:
         state = self.approvals.answer(
             request_id,
             approval,
+            warnings=presentation["warnings"],
             enough=lambda people: self.rules.enough(capability, people),
         )
         self.people.keep(request_id, person, presentation, approval)
@@ -378,7 +380,8 @@ def create_app(desk: Desk) -> Starlette:
 
     async def refused(_: Request, exc: Exception) -> Response:
         status = exc.status if isinstance(exc, _Refused) else 409
-        code = exc.code if isinstance(exc, DeskError) else "answered"
+        code = "new_warning" if isinstance(exc, NewWarning) else "answered"
+        code = exc.code if isinstance(exc, DeskError) else code
         return JSONResponse({"error": str(exc), "code": code}, status_code=status)
 
     def post(path: str, endpoint: Callable[[Request], Awaitable[Response]]) -> Route:

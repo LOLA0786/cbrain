@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from hmac import compare_digest
 from typing import Any, Protocol, cast
@@ -107,12 +107,27 @@ class JsonTransport(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class GuardWarning:
+    """One finding of a guard, as PrivateVault gives it for a person to read. `says` is
+    the operator's sentence; no text of a guard, or of a mail, gets in here."""
+
+    finding_id: str
+    guard: str
+    code: str
+    says: str
+    since: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class PrivateVaultDecision:
     verdict: PrivateVaultVerdict
     triggered_by: str
     reason: str
     request_id: str
     _record_json: bytes
+    # What guards said about a held action. A person has to read it, and their
+    # approval has to name exactly this list.
+    warnings: tuple[GuardWarning, ...] = ()
 
     @property
     def record(self) -> dict[str, Any]:
@@ -396,6 +411,29 @@ def _bound_request_id(
     return echoed_request_id
 
 
+def _warnings(body: Mapping[str, Any]) -> tuple[GuardWarning, ...]:
+    """Strict, because a person signs for all of it: what is not known here would not
+    be shown."""
+    found = body.get("guard_findings")
+    if found is None:
+        return ()
+    listed = found.get("findings") if isinstance(found, Mapping) else None
+    if not isinstance(listed, list) or not listed:
+        raise PrivateVaultProtocolError("PrivateVault's warnings are not a list")
+    names = [field.name for field in fields(GuardWarning)]
+    warnings = []
+    for one in listed:
+        if (
+            not isinstance(one, Mapping)
+            or set(one) != set(names)
+            or not all(isinstance(one[n], str) and one[n] for n in names[:-1])
+            or not (one["since"] is None or isinstance(one["since"], str))
+        ):
+            raise PrivateVaultProtocolError("a warning of PrivateVault is not readable")
+        warnings.append(GuardWarning(**one))
+    return tuple(warnings)
+
+
 def _snapshot_record(value: object) -> bytes:
     if not isinstance(value, Mapping):
         raise PrivateVaultProtocolError(
@@ -493,4 +531,5 @@ class PrivateVaultDecisionClient:
             ),
             request_id=request_id,
             _record_json=record_json,
+            warnings=_warnings(response.body),
         )
