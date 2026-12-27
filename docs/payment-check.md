@@ -110,6 +110,43 @@ counts for nothing. The files in `ready/stopped` have to be checked again.
 **It does not stop what has reached the bank**, or what somebody types into the bank's
 website. Phone the bank, and 1930. With the mode "observe" it stops nothing either.
 
+## Payments by an API
+
+An agent that pays through an API writes no file, so the check never sees the payment.
+PrivateVault asks the vendor book about each one, before it decides and again before it
+gives the permit:
+
+| The book says | |
+|---|---|
+| `ACCOUNT_NOT_KNOWN` | nobody at this firm has accepted this account and IFSC |
+| `LIMIT_PASSED` | with this payment, more than was signed for goes there in 30 days |
+| `EVERYTHING_STOPPED` | somebody has pressed the button that stops everything |
+
+Files and API payments share one count. A payment that PrivateVault does not allow is
+taken out of it again. If the book does not answer, the payment is held.
+
+In PrivateVault (0.8.0 or later), the operation names the account, and the guards file
+says what each answer does ([its guide](https://github.com/LOLA0786/privatevault-agent-dna/blob/master/docs/GUARDS.md)):
+
+```json
+"names": {"bank account": ["account_number"], "IFSC": ["ifsc"]}
+```
+
+```json
+{"id": "payment-guard", "mode": "observe", "covers": ["bank-transfer"],
+ "asks": {"url": "https://vendor-book:8460/v1/firms/FIRM/payments",
+          "token_file": "/run/secrets/book-ask-token", "ca_file": "/etc/pv/book-ca.pem"},
+ "codes": {
+   "ACCOUNT_NOT_KNOWN": {"about": "bank account", "then": "hold",
+     "says": "The owner has not accepted this account."},
+   "LIMIT_PASSED": {"about": "bank account", "then": "hold",
+     "says": "This is more than was signed for this account in 30 days."},
+   "EVERYTHING_STOPPED": {"about": "bank account", "then": "stop",
+     "says": "All payments are stopped."}}}
+```
+
+`VENDOR_BOOK_ASK_TOKEN` opens this and nothing else: with it nobody can list the vendors.
+
 ## For the auditor
 
 ```bash
@@ -129,7 +166,9 @@ key is proven.
 1. The vendor book, on a machine that the office does not work on
    (`deploy/vendor-book.example.json`). Two tokens: with one the check reads, and reports
    the files that pass. Only the sidecar has the other, which adds accounts. The desk may
-   have a third, `VENDOR_BOOK_STOP_TOKEN`: with it the phones can stop everything.
+   have a third, `VENDOR_BOOK_STOP_TOKEN`: with it the phones can stop everything. For
+   PrivateVault there is a fourth, `VENDOR_BOOK_ASK_TOKEN`: with it, it asks about
+   payments by an API.
 2. The first entries, firm by firm, from Tally or typed:
    `cbrain-payments tally CONFIG --save list.csv`. **A person looks through this list.**
    What is wrong in it is "known" from then on. Then
@@ -172,6 +211,9 @@ could not be checked.
 - Who made the file is written down by their computer login (`checked_by`). That the
   maker does not approve it as well is not enforced: give the roles accordingly.
 - Zoho Books, RazorpayX and SAP Business One are not here yet.
+- An API payment that names a number of the payment company (a fund account ID) instead of
+  the bank account is not known to the book, and is held each time.
+- A payment by an API that was allowed and then never made counts all the same.
 - An account that a vendor has given up stays known until somebody takes it out with
   `cbrain-vendor-book forget`.
 - The time of a stop in the register is the desk's word. That this phone ordered it is

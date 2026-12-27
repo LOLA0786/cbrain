@@ -10,6 +10,10 @@ a firm have a check each, and one limit.
 Here is also the switch that stops everything. The desk may have a third token, which
 can do that and nothing else. Starting again takes the sidecar's token, and so the
 signatures that PrivateVault wants to see.
+
+Payments that an agent sends to an API come in no file. PrivateVault asks here about
+each of them, as its payment guard (docs/GUARDS.md there). Its token asks and does
+nothing else: it cannot list the vendors.
 """
 
 from __future__ import annotations
@@ -40,6 +44,11 @@ MAX_ANSWER = 64 * 1024 * 1024
 HEADER = ["vendor", "ifsc", "account"]
 _TEXTS = {"firm", "vendor_id", "vendor_name", "ifsc", "account"}
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+QUESTION = "pv-guard-question/0.1"
+ANSWER = "pv-guard-answer/0.1"
+NOT_KNOWN = "ACCOUNT_NOT_KNOWN"
+LIMIT_PASSED = "LIMIT_PASSED"
+STOPPED = "EVERYTHING_STOPPED"
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS vendors (
@@ -143,6 +152,51 @@ class Book:
                     (firm, file, account.ifsc, account.number, paise, self._clock())
                     for account, paise in sums.items()
                 ],
+            )
+
+    def ask(
+        self,
+        firm: str,
+        question: str,
+        account: Account | None,
+        paise: int | None,
+        *,
+        count: bool,
+    ) -> list[str]:
+        """What stands against one payment by an API; nothing, if the list is empty.
+        `account` is None for one that cannot be read. With `count` it is counted at
+        once, whatever the answer: of two at a time, one sees the other. The same
+        question without `count` leaves out what it counted."""
+        with self._change() as db:
+            if not db.execute("SELECT 1 FROM vendors WHERE firm=?", (firm,)).fetchone():
+                raise LookupError(f"the book has no vendors of {firm}")
+            said = [STOPPED] if self._stopped(db) is not None else []
+            if account is None:
+                return [*said, NOT_KNOWN]
+            place = (firm, account.ifsc, account.number)
+            row = db.execute(
+                "SELECT up_to_paise FROM accounts WHERE firm=? AND ifsc=? AND number=?",
+                place,
+            ).fetchone()
+            asked = _asked(question)
+            if row is None:
+                said.append(NOT_KNOWN)
+            elif row[0] is not None and paise is not None:
+                went = self._passed(db, firm, asked).get(account, 0)
+                if went + paise > row[0]:
+                    said.append(LIMIT_PASSED)
+            if count and paise is not None:
+                db.execute(
+                    "INSERT INTO passed VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    (firm, asked, *place[1:], paise, self._clock()),
+                )
+        return said
+
+    def take_back(self, firm: str, question: str) -> None:
+        """PrivateVault did not allow this payment after all."""
+        with self._change() as db:
+            db.execute(
+                "DELETE FROM passed WHERE firm=? AND file=?", (firm, _asked(question))
             )
 
     def _passed(
@@ -277,15 +331,26 @@ class Book:
             db.execute("COMMIT")
 
 
+def _asked(question: str) -> str:
+    """Its place in the count. No file is called so: who asks cannot take one out."""
+    return f"asked:{question}"
+
+
 def create_app(
-    book: Book, *, read_token: str, write_token: str, stop_token: str | None = None
+    book: Book,
+    *,
+    read_token: str,
+    write_token: str,
+    stop_token: str | None = None,
+    ask_token: str | None = None,
 ) -> Any:
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    tokens = [token for token in (read_token, write_token, stop_token) if token]
+    given_tokens = (read_token, write_token, stop_token, ask_token)
+    tokens = [token for token in given_tokens if token]
     if min(map(len, tokens)) < 32 or len(set(tokens)) != len(tokens):
         raise ValueError("the tokens must differ, and have 32 characters or more")
 
@@ -372,6 +437,28 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=422)
         return JSONResponse({"restarted": True})
 
+    async def ask(request: Request) -> Response:
+        if not ask_token or not allowed(request, ask_token):
+            return JSONResponse({"error": "token"}, status_code=401)
+        try:
+            question, account, paise, count = _question_from(
+                json.loads(await _body(request, MAX_BODY) or b"")
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        try:
+            firm = request.path_params["firm"]
+            codes = book.ask(firm, question, account, paise, count=count)
+        except LookupError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        return JSONResponse({"spec": ANSWER, "question": question, "codes": codes})
+
+    async def take_back(request: Request) -> Response:
+        if not ask_token or not allowed(request, ask_token):
+            return JSONResponse({"error": "token"}, status_code=401)
+        book.take_back(request.path_params["firm"], request.path_params["question"])
+        return JSONResponse({"taken_back": True})
+
     return Starlette(
         routes=[
             Route("/v1/vendors", vendors, methods=["GET"]),
@@ -380,6 +467,10 @@ def create_app(
             Route("/v1/stop", stopped, methods=["GET"]),
             Route("/v1/stop", stop, methods=["POST"]),
             Route("/v1/restart", restart, methods=["POST"]),
+            Route("/v1/firms/{firm}/payments", ask, methods=["POST"]),
+            Route(
+                "/v1/firms/{firm}/payments/{question}", take_back, methods=["DELETE"]
+            ),
         ]
     )
 
@@ -410,6 +501,34 @@ def _file_from(body: Any) -> tuple[str, str, dict[Account, int], bool]:
     if not sums:
         raise PaymentDataError("a file without payments")
     return firm, file, sums, observe
+
+
+def _question_from(body: Any) -> tuple[str, Account | None, int | None, bool]:
+    """PrivateVault's question. An account that is not written like one is none that the
+    owner knows; a question without one is a mistake in the settings."""
+    if not isinstance(body, dict) or body["spec"] != QUESTION:
+        raise PaymentDataError(f"this is no {QUESTION}")
+    question, count, money = body["question"], body["count"], body["money"]
+    if not isinstance(question, str) or _DIGEST.fullmatch(question) is None:
+        raise PaymentDataError("question has 64 letters and digits")
+    if type(count) is not bool:
+        raise PaymentDataError("count is true or false")
+    named = body["about"]
+    if "bank account" not in named or "IFSC" not in named:
+        raise PaymentDataError(
+            'the operation has to name a "bank account" and an "IFSC"'
+        )
+    (number,), (ifsc,) = named["bank account"], named["IFSC"]
+    paise = None
+    if money is not None:
+        paise = money["minor_units"]
+        if money["currency"] != "INR" or type(paise) is not int or paise < 1:
+            raise PaymentDataError("the book counts whole paise")
+    try:
+        account = Account.read(ifsc, number)
+    except PaymentDataError:
+        account = None
+    return question, account, paise, count
 
 
 def _stop_id(value: object) -> str:

@@ -36,6 +36,7 @@ SigningKey = pytest.importorskip("nacl.signing").SigningKey
 
 ROOT = Path(__file__).resolve().parents[1]
 READ, WRITE, STOP = "read-" + "r" * 32, "write-" + "w" * 32, "stop-" + "s" * 32
+ASK = "ask-" + "a" * 32
 KNOWN = {
     "Gupta Traders": Account("HDFC0001234", "50100011112222"),
     "Verma Steel": Account("SBIN0004321", "000405060708"),
@@ -316,6 +317,7 @@ class PaymentsWorld(World):
                 "VENDOR_BOOK_READ_TOKEN": READ,
                 "VENDOR_BOOK_WRITE_TOKEN": WRITE,
                 "VENDOR_BOOK_STOP_TOKEN": STOP,
+                "VENDOR_BOOK_ASK_TOKEN": ASK,
             },
             self.folder / "book.log",
         ):
@@ -327,6 +329,7 @@ class PaymentsWorld(World):
 
 __all__ = [
     "ACCOUNTS",
+    "ASK",
     "CFO",
     "KNOWN",
     "OWNER",

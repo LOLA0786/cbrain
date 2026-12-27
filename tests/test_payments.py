@@ -830,6 +830,129 @@ def test_the_two_tokens_open_two_doors(book):
             create_app(book, read_token=pair[0], write_token=pair[1])
 
 
+# ----------------------------------------------------- payments that come in no file
+
+
+def test_an_api_payment_and_a_file_share_one_limit(limited):
+    limited.let_pass("steel", "a", {OTHER: 300}, observe=False)
+    assert limited.ask("steel", FIRST, OTHER, 200, count=True) == []
+    assert went(limited) == 500
+    assert limited.ask("steel", SECOND, OTHER, 1, count=True) == ["LIMIT_PASSED"]
+    with pytest.raises(PaymentDataError, match="used up meanwhile"):
+        limited.let_pass("steel", "b", {OTHER: 1}, observe=False)
+    # Asked again before the permit, it does not stand in its own way.
+    limited.take_back("steel", SECOND)
+    assert limited.ask("steel", SECOND, OTHER, 1, count=False) == ["LIMIT_PASSED"]
+    assert went(limited) == 500
+    assert limited.ask("steel", FIRST, OTHER, 200, count=False) == []
+    assert went(limited) == 500
+    # Not allowed after all: the room is free again.
+    limited.take_back("steel", FIRST)
+    assert went(limited) == 300
+
+
+def test_the_book_knows_an_account_by_number_and_ifsc(limited):
+    elsewhere = Account("SBIN0004321", GUPTA.number)
+    for stranger in (elsewhere, None):
+        said = limited.ask("steel", FIRST, stranger, 5, count=True)
+        assert said == ["ACCOUNT_NOT_KNOWN"]
+    assert limited.ask("steel", FIRST, GUPTA, 10**12, count=True) == []  # no limit
+    assert limited.ask("steel", FIRST, OTHER, None, count=True) == []  # no payment
+    assert went(limited) == 0
+    with pytest.raises(LookupError, match="no vendors of exports"):
+        limited.ask("exports", FIRST, GUPTA, 5, count=True)
+
+
+def test_the_button_stops_payments_by_an_api(limited):
+    limited.stop(FIRST, "Mr Sharma")
+    assert limited.ask("steel", SECOND, GUPTA, 5, count=False) == ["EVERYTHING_STOPPED"]
+    limited.restart(FIRST)
+    assert limited.ask("steel", SECOND, GUPTA, 5, count=False) == []
+
+
+def test_many_api_payments_at_once_do_not_get_past_the_limit(limited):
+    def one(number: int) -> list[str]:
+        return limited.ask("steel", f"{number:064x}", OTHER, 33, count=True)
+
+    with ThreadPoolExecutor(16) as pool:
+        said = list(pool.map(one, range(110)))
+    assert said.count([]) == 15 and said.count(["LIMIT_PASSED"]) == 95
+
+
+def test_the_token_that_asks_can_do_nothing_else(limited):
+    testclient = pytest.importorskip("starlette.testclient")
+    read, write, stop, ask = "r" * 32, "w" * 32, "s" * 32, "a" * 32
+    http = testclient.TestClient(
+        create_app(
+            limited, read_token=read, write_token=write, stop_token=stop, ask_token=ask
+        )
+    )
+
+    def call(method: str, path: str, token: str, body: Any = None) -> Any:
+        headers = {"Authorization": f"Bearer {token}"}
+        return http.request(method, path, headers=headers, json=body)
+
+    payments = "/v1/firms/steel/payments"
+    question = {
+        "spec": "pv-guard-question/0.1",
+        "question": FIRST,
+        "count": True,
+        "operations": ["bank-transfer"],
+        "about": {"bank account": [OTHER.number], "IFSC": [OTHER.ifsc.lower()]},
+        "money": {"minor_units": 400, "currency": "INR"},
+    }
+    for token in ("", read, write, stop):
+        assert call("POST", payments, token, question).status_code == 401
+        assert call("DELETE", f"{payments}/{FIRST}", token).status_code == 401
+    for method, path in (
+        ("GET", "/v1/vendors?firm=steel"),
+        ("GET", "/v1/stop"),
+        ("POST", "/v1/stop"),
+        ("POST", "/v1/restart"),
+        ("POST", "/v1/accounts"),
+        ("POST", "/v1/passed"),
+    ):
+        assert call(method, path, ask, {}).status_code == 401, path
+
+    answer = {"spec": "pv-guard-answer/0.1", "question": FIRST, "codes": []}
+    assert call("POST", payments, ask, question).json() == answer
+    assert went(limited) == 400
+    # It cannot take a file out of the count, though it may know its name.
+    limited.let_pass("steel", SECOND, {OTHER: 100}, observe=False)
+    call("DELETE", f"{payments}/{SECOND}", ask)
+    assert went(limited) == 500
+    call("DELETE", f"{payments}/{FIRST}", ask)
+    assert went(limited) == 100
+    odd = question | {"about": question["about"] | {"bank account": ["0004-0506"]}}
+    assert call("POST", payments, ask, odd).json()["codes"] == ["ACCOUNT_NOT_KNOWN"]
+
+    about = question["about"]
+    for wrong in (
+        {},
+        [],
+        question | {"spec": "pv-guard-question/9"},
+        question | {"question": "today"},
+        question | {"count": 1},
+        question | {"about": {"bank account": [OTHER.number]}},
+        question | {"about": about | {"IFSC": [OTHER.ifsc, OTHER.ifsc]}},
+        question | {"money": {"minor_units": 400, "currency": "USD"}},
+        question | {"money": {"minor_units": 0, "currency": "INR"}},
+        question | {"money": {"minor_units": True, "currency": "INR"}},
+        question | {"money": {"minor_units": "400", "currency": "INR"}},
+    ):
+        assert call("POST", payments, ask, wrong).status_code == 422, wrong
+    unknown = "/v1/firms/exports/payments"
+    assert call("POST", unknown, ask, question).status_code == 404
+
+    without = testclient.TestClient(
+        create_app(limited, read_token=read, write_token=write)
+    )
+    for token in ("", "None", read):
+        headers = {"Authorization": f"Bearer {token}"}
+        answer = without.post(payments, headers=headers, json=question)
+        assert answer.status_code == 401
+
+
 def test_the_list_that_a_person_looks_through():
     text = write_list([claim("Gupta, Traders", GUPTA), claim("Verma Steel", OTHER)])
     assert text.splitlines()[0] == "vendor,ifsc,account"
