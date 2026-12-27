@@ -20,6 +20,7 @@ from desk_world import (  # noqa: E402
     HELD,
     ORG,
     OWNER,
+    WARNING,
     DeskWorld,
     Phone,
     chromium,
@@ -53,6 +54,7 @@ def world(browser, tmp_path_factory):
         number = world.join(world.phone, f"{world.origin}/#enrol={code}")
         world.people().confirm(OWNER, number, world.root_key)
         with world.privatevault(), world.sidecar():
+            world.report()
             yield world
     world.accounts.shutdown()
 
@@ -200,6 +202,19 @@ def another_paper(paper) -> None:
     paper["artifact"]["approval_request_digest"] = "sha256:" + "0" * 64
 
 
+def a_warning_not_shown(paper) -> None:
+    for part in ("request", "artifact"):
+        paper[part]["decision_input_digest"] = "sha256:" + "1" * 64
+
+
+def a_warning_in_the_request(paper) -> None:
+    paper["request"]["decision_input_digest"] = "sha256:" + "1" * 64
+
+
+def a_warning_in_the_artifact(paper) -> None:
+    paper["artifact"]["decision_input_digest"] = "sha256:" + "1" * 64
+
+
 @pytest.mark.parametrize(
     "lie",
     [
@@ -209,6 +224,9 @@ def another_paper(paper) -> None:
         another_question,
         another_answer,
         another_paper,
+        a_warning_not_shown,
+        a_warning_in_the_request,
+        a_warning_in_the_artifact,
     ],
 )
 def test_a_paper_that_is_not_what_was_shown_is_not_signed(world, phone, held, lie):
@@ -233,6 +251,78 @@ def test_a_paper_that_is_not_what_was_shown_is_not_signed(world, phone, held, li
     phone.sees("Jo dikhaya gaya aur jo sign hona tha woh alag hai")
     assert not [url for url in answers if url.endswith("/answer")]
     assert state(world, "b-5") is QuestionState.WAITING
+
+
+def test_a_guards_warning_is_read_before_the_yes(world, phone, held):
+    world.report("V-66")
+    world.propose("w-1", vendor_id="V-66")
+    phone.tap(OPEN)
+    phone.sees(WARNING)
+    phone.sees("Your yes says that you have read this.")
+    phone.tap(YES)
+    phone.sees("Haan ho gayi")
+    (result,) = world.run_approved()
+    assert result.status.value == "EXECUTED", result.reason
+    assert held == [HELD | {"vendor_id": "V-66"}]
+
+
+def test_a_warning_after_the_yes_is_asked_again(world, phone, held):
+    world.propose("w-2", vendor_id="V-67")
+    phone.tap(OPEN)
+    phone.sees("Gupta Traders")
+    phone.sees_no_more(WARNING, 1)
+    phone.tap(YES)
+    phone.sees("Haan ho gayi")
+    world.report("V-67")
+    (result,) = world.run_approved()
+    assert result.status.value == "REVIEW_REQUIRED" and held == []
+    assert "APPROVAL_FINDINGS_MISMATCH" in world.approvals.question("w-2").reason
+    phone.sees(WARNING)
+    phone.sees("This came after the first yes, so you are asked again.")
+    phone.sees_no_more("sha256:")
+    phone.tap(NO)
+    phone.sees("Nahi kiya gaya")
+    assert world.run_approved() == [] and held == []
+
+
+def test_a_warning_while_the_finger_is_on_its_way(world, phone, held):
+    world.propose("w-4", vendor_id="V-70")
+    phone.tap(OPEN)
+    phone.sees("Gupta Traders")
+
+    def meanwhile(route) -> None:
+        world.report("V-70")
+        assert world.propose("w-4", vendor_id="V-70") == "REVIEW_REQUIRED"
+        route.continue_()
+
+    phone.page.route("**/api/answer", meanwhile)
+    phone.tap(YES)
+    phone.sees("A new warning has just come.")
+    # It comes by itself, and only now a yes counts.
+    phone.sees(WARNING)
+    phone.page.unroute_all()
+    assert state(world, "w-4") is QuestionState.WAITING
+    phone.tap(YES)
+    phone.sees("Haan ho gayi")
+
+
+def test_a_warning_cannot_be_hidden_or_changed_on_the_way(world, phone, held):
+    """Whoever sits between the phone and the desk."""
+    world.report("V-68")
+    world.propose("w-3", vendor_id="V-68")
+
+    def change(route) -> None:
+        answer = route.fetch().json()
+        for question in answer["waiting"]:
+            question["presentation"]["warnings"] = []
+        route.fulfill(json=answer)
+
+    phone.page.route("**/api/questions", change)
+    phone.tap(OPEN)
+    phone.sees("Gupta Traders")
+    phone.tap(YES)
+    phone.sees("Jo dikhaya gaya aur jo sign hona tha woh alag hai")
+    assert state(world, "w-3") is QuestionState.WAITING
 
 
 def test_the_values_shown_are_those_that_get_signed(world, phone):
@@ -293,13 +383,18 @@ def test_the_three_languages(world, phone):
 
 
 def test_the_whole_page_fits_a_small_phone(world, phone):
-    world.propose("b-10", vendor_name="Shree Venkateshwara" * 6)
+    world.report("V-69")
+    world.propose("b-10", vendor_id="V-69", vendor_name="Shree Venkateshwara" * 6)
+    with sqlite3.connect(world.folder / "approvals.db") as db:
+        reason = f"approval refused: APPROVAL_UNKNOWN (sha256:{'0' * 64})"
+        db.execute("UPDATE approval_questions SET reason=?", (reason,))
     phone.page.set_viewport_size({"width": 320, "height": 568})
     try:
         phone.tap(OPEN)
         phone.sees("Shree")
-        wide = "document.documentElement.scrollWidth - innerWidth"
-        assert phone.page.evaluate(wide) <= 0
+        phone.sees("APPROVAL_UNKNOWN")
+        # Not against innerWidth: a phone zooms out when something is too wide.
+        assert phone.page.evaluate("document.documentElement.scrollWidth") <= 320
         for name in (YES, NO):
             box = phone.page.get_by_role("button", name=name).bounding_box()
             assert box["height"] >= 48 and box["y"] + box["height"] <= 568

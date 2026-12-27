@@ -331,7 +331,7 @@ class People:
             "created_at": _stamp(now - timedelta(seconds=2)),
             "expires_at": until,
             "nonce": uuid.uuid4().hex,
-            "decision_input_digest": _NOT_STATED,
+            "decision_input_digest": warnings_digest(presentation),
             "action": dict(execution_action),
             "action_digest": authority.sha256_digest(dict(execution_action)),
             "evidence_manifest_digest": digest_of(evidence),
@@ -590,6 +590,16 @@ def digest_of(value: Mapping[str, Any]) -> str:
     return f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
 
 
+def warnings_digest(presentation: Mapping[str, Any]) -> str:
+    """Of the guards' warnings on the screen. PrivateVault takes an approval only for
+    exactly the ones that it holds the action for."""
+    warnings = presentation.get("warnings")
+    if not warnings:
+        return _NOT_STATED
+    digest: str = import_module("agent_dna.guards.gate").findings_digest(warnings)
+    return digest
+
+
 def _public_bytes(public_key: str) -> bytes:
     try:
         raw = base64.b64decode(public_key, validate=True)
@@ -672,4 +682,5 @@ __all__ = [
     "fingerprint",
     "key_id_of",
     "number_of",
+    "warnings_digest",
 ]

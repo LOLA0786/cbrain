@@ -137,6 +137,7 @@ def write_settings(
     operations: Sequence[Mapping[str, Any]] = (),
     approvers: Path | None = None,
     presenters: Mapping[str, str] | None = None,
+    guards: Sequence[Mapping[str, Any]] = (),
 ) -> ServerSettings:
     """Write what an operator would, with one full-scope API key per agent.
 
@@ -146,6 +147,7 @@ def write_settings(
     `blocked_capabilities` and sends `review_capabilities` to a person.
     `approvers` is the bundle of who may approve.
     `presenters` are the TLS keys of the agents, made up unless they are given.
+    `guards` may report; each gets its key, and "guards" the one that reads them.
     """
     environment: dict[str, str] = {}
     keyring = ServerKeyring(
@@ -160,6 +162,17 @@ def write_settings(
         issued = apikeys.generate_key(agent_id, "full")
         api_keys[agent_id] = issued["key"]
         registry[issued["hash"]] = {"name": issued["name"], "scope": "full"}
+    scopes = {guard["id"]: "guards:report" for guard in guards}
+    for name, scope in (scopes | ({"guards": "guards:read"} if guards else {})).items():
+        issued = apikeys.generate_key(name, scope)
+        api_keys[name] = issued["key"]
+        registry[issued["hash"]] = {"name": name, "scope": scope}
+    if guards:
+        (tmp_path / "guards.json").write_text(
+            json.dumps({"spec": "pv-guards/0.1", "guards": list(guards)}),
+            encoding="utf-8",
+        )
+        environment["PV_GUARDS_FILE"] = str(tmp_path / "guards.json")
     (tmp_path / "keys.json").write_text(json.dumps(registry), encoding="utf-8")
 
     (tmp_path / "grants.json").write_text(

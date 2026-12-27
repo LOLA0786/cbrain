@@ -18,18 +18,26 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
-from cbrain.adapters.privatevault import DecisionBinding, PrivateVaultDecision
+from cbrain.adapters.privatevault import (
+    DecisionBinding,
+    GuardWarning,
+    PrivateVaultDecision,
+)
 from cbrain.contracts import ActionIntent, ExecutionStatus, GovernedExecution
 from cbrain.runtime import GovernedRuntime
 
 
 class ApprovalError(RuntimeError):
     """This approval cannot be asked for, given or used."""
+
+
+class NewWarning(ApprovalError):
+    """A yes for a question that has other warnings of guards by now."""
 
 
 class QuestionState(StrEnum):
@@ -56,6 +64,7 @@ class Question:
     expires_at: float
     signed_by: tuple[str, ...] = ()
     decision_id: str | None = None
+    warnings: tuple[GuardWarning, ...] = ()  # of guards; a yes is for these too
 
 
 class Approvals(Protocol):
@@ -89,7 +98,8 @@ CREATE TABLE IF NOT EXISTS approval_questions (
     approval TEXT,
     asked_at REAL NOT NULL,
     expires_at REAL NOT NULL,
-    decision_id TEXT
+    decision_id TEXT,
+    warnings TEXT
 )
 """
 _COLUMNS = "SELECT name FROM pragma_table_info('approval_questions')"
@@ -123,8 +133,9 @@ class SqliteApprovals:
         with self._change() as db:
             db.execute(_SCHEMA)
             columns = {row["name"] for row in db.execute(_COLUMNS)}
-            if "decision_id" not in columns:  # a file from before there was one
-                db.execute("ALTER TABLE approval_questions ADD COLUMN decision_id TEXT")
+            for name in ("decision_id", "warnings"):
+                if name not in columns:  # a file from before there was one
+                    db.execute(f"ALTER TABLE approval_questions ADD COLUMN {name} TEXT")
 
     # ------------------------------------------------------- for the gateway
 
@@ -155,11 +166,14 @@ class SqliteApprovals:
         decision: PrivateVaultDecision,
     ) -> None:
         now = self._clock()
+        warnings = json.dumps([asdict(one) for one in decision.warnings])
         with self._change() as db:
             row = self._row(db, action.request_id)
             if row is None:
                 db.execute(
-                    "INSERT INTO approval_questions VALUES (?,?,?,?,?,?,NULL,?,?,NULL)",
+                    "INSERT INTO approval_questions (request_id, digest, intent,"
+                    " execution_action, reason, state, asked_at, expires_at, warnings)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         action.request_id,
                         _digest(binding),
@@ -169,20 +183,27 @@ class SqliteApprovals:
                         QuestionState.WAITING.value,
                         now,
                         now + self._ttl,
+                        warnings,
                     ),
                 )
                 return
             self._require_same(row, binding)
-            if row["state"] == QuestionState.RUNNING:
-                # PrivateVault did not take the approval. Its reason says why.
+            told_since = (
+                row["state"] == QuestionState.WAITING
+                and (row["warnings"] or "[]") != warnings
+            )
+            if row["state"] == QuestionState.RUNNING or told_since:
+                # PrivateVault did not take the approval, and its reason says why. Or a
+                # guard has spoken since: who has signed did not know that.
                 db.execute(
                     "UPDATE approval_questions SET state=?, reason=?, approval=NULL,"
-                    " asked_at=?, expires_at=? WHERE request_id=?",
+                    " asked_at=?, expires_at=?, warnings=? WHERE request_id=?",
                     (
                         QuestionState.WAITING.value,
                         decision.reason,
                         now,
                         now + self._ttl,
+                        warnings,
                         action.request_id,
                     ),
                 )
@@ -230,6 +251,7 @@ class SqliteApprovals:
         request_id: str,
         approval: Mapping[str, Any],
         *,
+        warnings: Sequence[Mapping[str, Any]] = (),
         enough: Callable[[Sequence[str]], bool] = lambda principals: True,
     ) -> QuestionState:
         """Put in what the person signed. This checks that it answers this question.
@@ -237,6 +259,7 @@ class SqliteApprovals:
         it is: it can only stop the action, whoever has said yes before.
 
         `enough` looks at all who have said yes. Until it is true the question waits.
+        `warnings` are the ones the person had on the screen.
         """
         try:
             request, artifact = approval["request"], approval["artifact"]
@@ -257,6 +280,9 @@ class SqliteApprovals:
                 raise ApprovalError("this was signed for another action")
             before = _signed(row)
             people = [*_people(before), person]
+            said = [asdict(one) for one in _warnings(row)]
+            if state is QuestionState.APPROVED and list(warnings) != said:
+                raise NewWarning("a guard has spoken since. Please read it first")
             if state is QuestionState.APPROVED and len(set(people)) != len(people):
                 raise ApprovalError("this person has signed already")
             if state is QuestionState.APPROVED and not enough(people):
@@ -377,7 +403,12 @@ def _question(row: sqlite3.Row) -> Question:
         expires_at=row["expires_at"],
         signed_by=tuple(_people(_signed(row))),
         decision_id=row["decision_id"],
+        warnings=_warnings(row),
     )
+
+
+def _warnings(row: sqlite3.Row) -> tuple[GuardWarning, ...]:
+    return tuple(GuardWarning(**one) for one in json.loads(row["warnings"] or "[]"))
 
 
 def _signed(row: sqlite3.Row) -> list[dict[str, Any]]:
@@ -392,6 +423,7 @@ def _people(signed: Sequence[Mapping[str, Any]]) -> list[str]:
 __all__ = [
     "ApprovalError",
     "Approvals",
+    "NewWarning",
     "Question",
     "QuestionState",
     "SqliteApprovals",
