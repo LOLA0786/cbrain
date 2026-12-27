@@ -151,7 +151,7 @@ class DecisionBinding:
     ) -> DecisionBinding:
         """Validate the plan against the intent the way the pinned server does.
 
-        Mirrors `api.server._validate_decide_binding` and
+        Mirrors `agent_dna.api.server._validate_decide_binding` and
         `agent_dna.dispatch_context_v01.dispatch_context_from_ea_dispatch`
         at the pinned commit so a doomed request is refused here, with an
         attributable reason, instead of as a 422 from PrivateVault. The

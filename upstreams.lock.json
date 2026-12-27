@@ -18,8 +18,8 @@
     {
       "name": "privatevault-agent-dna",
       "repository": "git@github.com:LOLA0786/privatevault-agent-dna.git",
-      "commit": "b65b33d764c4876bb795002ae760ad946cee4da5",
-      "observed_ref": "v0.6.2",
+      "commit": "3a583e53e33d26257f789efcc1049ff9a86293e0",
+      "observed_ref": "master",
       "role": "authorization-enforcement-and-evidence"
     }
   ]

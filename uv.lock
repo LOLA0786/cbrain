@@ -3,16 +3,16 @@ revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version >= '3.15' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version >= '3.15' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version >= '3.15' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
 ]
 conflicts = [[
@@ -1950,9 +1950,9 @@ version = "1.28.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15'",
-    "python_full_version == '3.13.*'",
     "python_full_version == '3.14.*' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and sys_platform != 'win32'",
+    "python_full_version == '3.13.*'",
     "python_full_version < '3.13' and sys_platform == 'win32'",
     "python_full_version < '3.13' and sys_platform != 'win32'",
 ]
@@ -2829,8 +2829,8 @@ wheels = [
 ]
 
 [[package]]
-name = "privatevault-agent-dna"
-version = "0.6.2"
+name = "privatevault"
+version = "0.7.0"
 source = { editable = "../privatevault-agent-dna" }
 dependencies = [
     { name = "cryptography" },
@@ -2913,7 +2913,7 @@ crewai = [
     { name = "crewai" },
 ]
 desk = [
-    { name = "privatevault-agent-dna" },
+    { name = "privatevault" },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -2936,7 +2936,7 @@ knowledge = [
     { name = "redis" },
 ]
 privatevault = [
-    { name = "privatevault-agent-dna" },
+    { name = "privatevault" },
 ]
 
 [package.metadata]
@@ -2950,8 +2950,8 @@ requires-dist = [
     { name = "langchain-openai", marker = "extra == 'frameworks'", specifier = ">=1.4.1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15" },
     { name = "playwright", marker = "extra == 'computer'", specifier = ">=1.48" },
-    { name = "privatevault-agent-dna", marker = "extra == 'desk'", editable = "../privatevault-agent-dna" },
-    { name = "privatevault-agent-dna", marker = "extra == 'privatevault'", editable = "../privatevault-agent-dna" },
+    { name = "privatevault", marker = "extra == 'desk'", editable = "../privatevault-agent-dna" },
+    { name = "privatevault", marker = "extra == 'privatevault'", editable = "../privatevault-agent-dna" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'knowledge'", specifier = ">=3.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3,<10" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6" },
@@ -3305,15 +3305,15 @@ name = "pydantic"
 version = "2.12.5"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version >= '3.15' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
 ]
 dependencies = [
@@ -3351,15 +3351,15 @@ name = "pydantic-core"
 version = "2.41.5"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version >= '3.15' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
 ]
 dependencies = [
@@ -4305,13 +4305,13 @@ version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version == '3.14.*' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version == '3.13.*' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
+    "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra == 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform == 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.13' and sys_platform != 'win32' and extra == 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-desk' and extra != 'extra-19-privatevault-cbrain-privatevault'",
-    "python_full_version == '3.14.*' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
     "python_full_version < '3.14' and extra != 'extra-19-privatevault-cbrain-crewai' and extra != 'extra-19-privatevault-cbrain-privatevault'",
 ]
 dependencies = [

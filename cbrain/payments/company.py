@@ -151,6 +151,10 @@ class Company:
                         "destination": DESTINATION,
                         "operation": OPERATION,
                         "parameters_schema": _schema(firm, step),
+                        # No money moves here, but this is where it will go. So a
+                        # guard's warning about the account counts (ADR 0078 there).
+                        "moves": False,
+                        "names": {"bank account": ["account"], "IFSC": ["ifsc"]},
                     }
                     for name, firm, step in actions
                 ]
@@ -162,6 +166,7 @@ class Company:
                         "destination": DESTINATION,
                         "operation": RESTART_OPERATION,
                         "parameters_schema": _RESTART_SCHEMA,
+                        "moves": False,
                     }
                 ],
             },
@@ -298,7 +303,7 @@ def _schema(firm: Firm, step: Step) -> dict[str, Any]:
         "required": list(PARAMETERS),
         "properties": {
             **{name: text for name in PARAMETERS},
-            "firm": {"const": firm.key},
+            "firm": {"type": "string", "const": firm.key},
             "up_to_paise": {
                 "type": "integer",
                 "minimum": 1,

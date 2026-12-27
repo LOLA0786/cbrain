@@ -1,6 +1,6 @@
 """Run the pinned PrivateVault Agent DNA HTTP server in-process for tests.
 
-This is the real `api.server` from the commit pinned in `upstreams.lock.json`,
+This is the real server from the commit pinned in `upstreams.lock.json`,
 served through Starlette's TestClient with real API keys, a real grants file,
 a real policy file and a real execution signer. Nothing here is a double of
 PrivateVault; the only test-owned parts are the files the operator would
@@ -303,7 +303,7 @@ def pinned_privatevault_server(
     for name, value in written.environment.items():
         monkeypatch.setenv(name, value)
 
-    import api.server as server
+    import agent_dna.api.server as server
 
     server._pv_signer_cache.clear()
     server = importlib.reload(server)
