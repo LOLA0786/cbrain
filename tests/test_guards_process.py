@@ -11,86 +11,27 @@ import time
 import pytest
 
 pytest.importorskip("agent_dna.guards.gate")
+from guards_world import CAME, CAME_SAYS, CONFIG, Guarded  # noqa: E402
 from payments_world import (  # noqa: E402
     ACCOUNTS,
     CFO,
     OWNER,
     STRANGE,
-    PaymentsWorld,
-    company,
     payment_file,
 )
 
-from cbrain.adapters.privatevault_http import PrivateVaultHttpTransport  # noqa: E402
 from cbrain.desk import register  # noqa: E402
 from cbrain.desk.people import DeskError  # noqa: E402
 from cbrain.execution.approval import ApprovalError, QuestionState  # noqa: E402
 from cbrain.guards import cli  # noqa: E402
-from cbrain.guards.clearing import Clearing  # noqa: E402
-from cbrain.payments.company import Company  # noqa: E402
 
-SAYS = "This account number came by mail."
-CONFIG = "cbrain-guards.json"
-
-
-class Guarded(PaymentsWorld):
-    guards = (
-        {
-            "id": "mail-guard",
-            "mode": "enforce",
-            "covers": [
-                operation["operation_id"]
-                for operation in Company.read(
-                    company("tls-spki-sha256:" + "0" * 64)
-                ).files()["operations.json"]["operations"]
-                if "names" in operation
-            ],
-            "silent_after_seconds": 3600,
-            "most_open": 50,
-            "codes": {
-                "ACCOUNT_CAME_BY_MAIL": {
-                    "about": "bank account",
-                    "then": "hold",
-                    "says": SAYS,
-                }
-            },
-        },
-    )
-
-    def report(self, *accounts: str) -> None:
-        code = "ACCOUNT_CAME_BY_MAIL"
-        findings = [{"code": code, "about": [number]} for number in accounts]
-        key = self.settings.api_keys["mail-guard"]
-        answer = PrivateVaultHttpTransport(
-            base_url=f"http://127.0.0.1:{self.ports['privatevault']}",
-            headers_provider=lambda: {"X-API-Key": key},
-            allow_insecure_localhost=True,
-        ).post_json("/v1/guards/findings", {"findings": findings})
-        assert answer.status_code == 202, answer
-
-    def guards_command(self, *arguments: str) -> int:
-        name, *rest = arguments
-        return cli.main([name, str(self.folder / CONFIG), *rest])
+SAYS = f"bank account ...{STRANGE.number[-4:]}: {CAME_SAYS}"
 
 
 @pytest.fixture(scope="module")
 def running(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         world = Guarded(tmp_path_factory.mktemp("guarded"))
-        world.write(
-            CONFIG,
-            {
-                "organisation_id": world.desk_here.people.organisation_id,
-                "privatevault": {
-                    "address": f"http://127.0.0.1:{world.ports['privatevault']}",
-                    "key_name": "guards",
-                    "key_environment_variable": "PV_GUARDS_KEY",
-                },
-                "approvals": str(world.folder / "approvals.db"),
-                "question_minutes": 60,
-            },
-        )
-        patch.setenv("PV_GUARDS_KEY", world.settings.api_keys["guards"])
         for name, value in world.environment.items():
             patch.setenv(name, value)
         with world.privatevault(), world.book(), world.sidecar():
@@ -100,13 +41,7 @@ def running(tmp_path_factory):
 
 @pytest.fixture()
 def world(running):
-    with sqlite3.connect(running.folder / "approvals.db") as db:
-        db.execute("DELETE FROM approval_questions")
-    with sqlite3.connect(running.folder / "privatevault.db") as db:
-        db.execute("DELETE FROM guard_findings")
-    with sqlite3.connect(running.folder / "desk/desk.db") as db:
-        db.execute("DELETE FROM signatures")
-    running.report()
+    running.forget()
     return running
 
 
@@ -114,23 +49,19 @@ def waiting(world):
     return world.approvals.questions(QuestionState.WAITING)
 
 
-def clearing_of(world) -> Clearing:
-    return cli.load(json.loads((world.folder / CONFIG).read_text("utf-8")))
-
-
 def finding(world) -> str:
-    (one,) = clearing_of(world).overview()["findings"]
+    (one,) = world.open()
     number: str = one["finding_id"]
     return number
 
 
 def test_the_owner_reads_the_warning_and_the_yes_counts(world):
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     file = world.folder / "today.csv"
     file.write_text(payment_file(("Gupta Traders", STRANGE, "1000", "INV 1")))
     assert world.command("check", str(file)) == 1
     (question,) = waiting(world)
-    assert [warning.says for warning in question.warnings] == [SAYS]
+    assert [warning.says for warning in question.warnings] == [CAME_SAYS]
     assert world.answer(OWNER, question.intent.request_id) == "APPROVED"
     (result,) = world.carry_out()
     assert result.status.value == "EXECUTED", result.reason
@@ -138,11 +69,11 @@ def test_the_owner_reads_the_warning_and_the_yes_counts(world):
 
 
 def test_a_finding_ends_by_a_signature_at_the_desk(world, capsys):
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
     assert world.guards_command("show") == 0
     out = capsys.readouterr().out
-    assert f"...{STRANGE.number[-4:]}: {SAYS}" in out and STRANGE.number not in out
+    assert SAYS in out and STRANGE.number not in out
 
     assert world.guards_command("clear", number, "--because", "wrong") == 1
     assert world.guards_command("clear", number, "--because", "wrong") == 1
@@ -151,7 +82,7 @@ def test_a_finding_ends_by_a_signature_at_the_desk(world, capsys):
     assert shown["ask"] == "End this warning?"
     assert [text for _, _, text in shown["signed"]] == [
         "wrong",
-        f"bank account ...{STRANGE.number[-4:]}: {SAYS}",
+        SAYS,
     ]
     with pytest.raises(DeskError, match="somebody else"):
         world.answer(ACCOUNTS, question.intent.request_id)
@@ -165,7 +96,7 @@ def test_a_finding_ends_by_a_signature_at_the_desk(world, capsys):
         (row,) = csv.DictReader(table)
     assert (row["question"], row["warnings"]) == (
         "End this warning?",
-        f"bank account ...{STRANGE.number[-4:]}: {SAYS}",
+        SAYS,
     )
     capsys.readouterr()
     assert world.guards_command("clear", number, "--because", "wrong") == 0
@@ -179,7 +110,7 @@ def test_a_finding_ends_by_a_signature_at_the_desk(world, capsys):
 
 
 def test_a_no_keeps_the_finding(world, capsys):
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
     world.guards_command("clear", number, "--because", "settled")
     (question,) = waiting(world)
@@ -195,7 +126,7 @@ def test_a_no_keeps_the_finding(world, capsys):
 
 def test_another_sentence_on_the_phone_ends_nothing(world):
     """The computer that asks was taken over."""
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
     world.guards_command("clear", number, "--because", "wrong")
     (question,) = waiting(world)
@@ -203,13 +134,13 @@ def test_another_sentence_on_the_phone_ends_nothing(world):
         for column in ("intent", "execution_action"):
             db.execute(
                 f"UPDATE approval_questions SET {column}=replace({column}, ?, ?)",
-                (SAYS, "An old test."),
+                (CAME_SAYS, "An old test."),
             )
         db.execute("UPDATE approval_questions SET digest='x'")
     lied = world.approvals.question(question.intent.request_id)
     assert "An old test." in str(lied.execution_action)
     world.answer(OWNER, lied.intent.request_id)
-    clearing = clearing_of(world)
+    clearing = world.clearing
     with sqlite3.connect(world.folder / "approvals.db") as db:
         (approval,) = db.execute("SELECT approval FROM approval_questions").fetchone()
     answer = clearing.privatevault.post_json(
@@ -230,9 +161,9 @@ def test_another_sentence_on_the_phone_ends_nothing(world):
 
 def test_a_yes_that_is_refused_is_asked_again(world):
     """Here because the sentence in the file has another one by now."""
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
-    clearing = clearing_of(world)
+    clearing = world.clearing
     request_id, _ = clearing.ask([number], "wrong")
     world.answer(OWNER, request_id)
     real = clearing.privatevault
@@ -257,9 +188,9 @@ def test_a_yes_that_is_refused_is_asked_again(world):
 
 
 def test_no_answer_from_privatevault_uses_up_no_yes(world):
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
-    clearing = clearing_of(world)
+    clearing = world.clearing
     request_id, _ = clearing.ask([number], "wrong")
     world.answer(OWNER, request_id)
     away = json.loads((world.folder / CONFIG).read_text("utf-8"))
@@ -269,9 +200,9 @@ def test_no_answer_from_privatevault_uses_up_no_yes(world):
 
 
 def test_two_who_end_the_same_one(world):
-    world.report(STRANGE.number)
+    world.report((CAME, STRANGE.number))
     number = finding(world)
-    clearing = clearing_of(world)
+    clearing = world.clearing
     first, _ = clearing.ask([number], "wrong")
     second, _ = clearing.ask([number], "settled")
     assert first != second
@@ -282,7 +213,7 @@ def test_two_who_end_the_same_one(world):
 
 
 def test_only_findings_of_one_guard_that_are_open(world):
-    clearing = clearing_of(world)
+    clearing = world.clearing
     with pytest.raises(ApprovalError, match="is not open"):
         clearing.ask(["gf-0"], "wrong")
     with pytest.raises(ApprovalError, match="name findings"):
@@ -292,8 +223,8 @@ def test_only_findings_of_one_guard_that_are_open(world):
 
 def test_one_signature_is_for_one_guard(world):
     """PrivateVault ends them guard by guard, and the paper names one."""
-    world.report(STRANGE.number, "50200011112222")
-    clearing = clearing_of(world)
+    world.report((CAME, STRANGE.number), (CAME, "50200011112222"))
+    clearing = world.clearing
     seen = clearing.overview()
     seen["findings"][0]["guard"] = "another-guard"
     clearing.overview = lambda: seen

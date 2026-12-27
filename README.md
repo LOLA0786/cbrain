@@ -109,6 +109,14 @@ main
 - It can only observe at first, and counts how often it asked for nothing
 - `cbrain-desk export` writes a register for the auditor, with the signed papers
 
+### Guards
+
+- PrivateVault may hold an action because a guard has reported something. The phone
+  shows the warning, and the yes is signed for exactly that warning
+- `cbrain-guards` ends a warning by a signature at the desk
+- `cbrain-mail-guard` reads the vendors' mailbox and reports accounts that are not in
+  the vendor book ([`docs/mail-guard.md`](docs/mail-guard.md)). It can only report
+
 ### Exact-Byte Dispatch Contract
 
 `PreparedDispatch` binds execution to:

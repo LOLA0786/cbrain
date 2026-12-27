@@ -147,6 +147,11 @@ says what each answer does ([its guide](https://github.com/LOLA0786/privatevault
 
 `VENDOR_BOOK_ASK_TOKEN` opens this and nothing else: with it nobody can list the vendors.
 
+## Accounts that come by mail
+
+[The mail guard](mail-guard.md) reads the vendors' mailbox, and whoever approves a new
+account then reads that it came by mail.
+
 ## For the auditor
 
 ```bash

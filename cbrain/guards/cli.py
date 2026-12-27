@@ -81,6 +81,8 @@ def show(clearing: Clearing) -> int:
         print(f"\n{one['finding_id']}  {one['guard']}, since {one['first_seen']}")
         print(f"  {visible(one['about'])}: {one['says'] or one['code']}")
         print(f"  met {one['requests']} payments and questions")
+        if one["source_digest"]:
+            print(f"  seen in {one['source_digest']}")
     if not seen["findings"]:
         print("\nNothing is open.")
     return 0

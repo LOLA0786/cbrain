@@ -20,6 +20,7 @@ cbrain-desk = "cbrain.desk.cli:main"
 cbrain-payments = "cbrain.payments.cli:main"
 cbrain-vendor-book = "cbrain.payments.book_cli:main"
 cbrain-guards = "cbrain.guards.cli:main"
+cbrain-mail-guard = "cbrain.guards.mail_cli:main"
 cbrain-computer-worker = "cbrain.computer_use.cli:main"
 
 [project.optional-dependencies]
@@ -49,6 +50,9 @@ desk = [
     "privatevault",
     "starlette>=1.0",
     "uvicorn>=0.34",
+]
+mail = [
+    "pypdf>=6",
 ]
 knowledge = [
     "psycopg[binary]>=3.2",
