@@ -177,12 +177,16 @@ def free_port() -> int:
 
 @contextmanager
 def process(
-    command: list[str], port: int, environment: dict[str, str], log: Path
+    command: list[str],
+    port: int,
+    environment: dict[str, str],
+    log: Path,
+    program: str = sys.executable,
 ) -> Iterator[subprocess.Popen[bytes]]:
     base = {k: v for k, v in os.environ.items() if not k.startswith("PV_")}
     with log.open("ab") as output:
         running = subprocess.Popen(
-            [sys.executable, *command],
+            [program, *command],
             env=base | environment,
             stdout=output,
             stderr=output,

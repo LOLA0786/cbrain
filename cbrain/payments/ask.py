@@ -124,6 +124,10 @@ def _put(gateway: Gateway, intent: ActionIntent) -> QuestionState:
     try:
         return gateway.approvals.question(intent.request_id).state
     except ApprovalError as exc:
+        if done.reason == "privatevault_block:guard":
+            raise NotAsked(
+                "a guard has stopped it. cbrain-guards show says why"
+            ) from exc
         raise NotAsked(f"{done.status.value}, {done.reason}") from exc
 
 

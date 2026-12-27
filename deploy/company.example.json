@@ -107,5 +107,6 @@
       "cfo",
       "promoter"
     ]
-  }
+  },
+  "mail_guard": "observe"
 }

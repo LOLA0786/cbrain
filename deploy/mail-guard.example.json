@@ -1,0 +1,23 @@
+{
+  "mailbox": {
+    "host": "imap.company.example",
+    "port": 993,
+    "user": "vendors@company.example",
+    "password_environment_variable": "MAIL_GUARD_PASSWORD",
+    "folder": "INBOX",
+    "state": "/var/lib/cbrain/mail-guard.json",
+    "first_days": 30,
+    "writes_checks_as": "mx.company.example"
+  },
+  "vendor_senders": "/etc/cbrain/vendor-senders.json",
+  "book": {
+    "address": "https://vendor-book.internal.example:8460",
+    "firms": ["steel", "exports"],
+    "token_environment_variable": "VENDOR_BOOK_READ_TOKEN"
+  },
+  "privatevault": {
+    "address": "https://privatevault.company.example",
+    "key_environment_variable": "PV_MAIL_GUARD_KEY"
+  },
+  "every_seconds": 60
+}

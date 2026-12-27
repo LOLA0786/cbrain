@@ -2935,6 +2935,9 @@ knowledge = [
     { name = "psycopg", extra = ["binary"] },
     { name = "redis" },
 ]
+mail = [
+    { name = "pypdf" },
+]
 privatevault = [
     { name = "privatevault" },
 ]
@@ -2953,6 +2956,7 @@ requires-dist = [
     { name = "privatevault", marker = "extra == 'desk'", editable = "../privatevault-agent-dna" },
     { name = "privatevault", marker = "extra == 'privatevault'", editable = "../privatevault-agent-dna" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'knowledge'", specifier = ">=3.2" },
+    { name = "pypdf", marker = "extra == 'mail'", specifier = ">=6" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3,<10" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "redis", marker = "extra == 'knowledge'", specifier = ">=5.0" },
@@ -2960,7 +2964,7 @@ requires-dist = [
     { name = "starlette", marker = "extra == 'desk'", specifier = ">=1.0" },
     { name = "uvicorn", marker = "extra == 'desk'", specifier = ">=0.34" },
 ]
-provides-extras = ["dev", "frameworks", "crewai", "privatevault", "desk", "knowledge", "computer"]
+provides-extras = ["dev", "frameworks", "crewai", "privatevault", "desk", "mail", "knowledge", "computer"]
 
 [[package]]
 name = "prometheus-client"
@@ -3624,6 +3628,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/48/47/e761c254f410c023a469284a9bc210933e18588ca87706ae93002c05114c/pynacl-1.6.2-cp38-abi3-win32.whl", hash = "sha256:5811c72b473b2f38f7e2a3dc4f8642e3a3e9b5e7317266e4ced1fba85cae41aa", size = 227421, upload-time = "2026-01-01T17:32:33.076Z" },
     { url = "https://files.pythonhosted.org/packages/41/ad/334600e8cacc7d86587fe5f565480fde569dfb487389c8e1be56ac21d8ac/pynacl-1.6.2-cp38-abi3-win_amd64.whl", hash = "sha256:62985f233210dee6548c223301b6c25440852e13d59a8b81490203c3227c5ba0", size = 239754, upload-time = "2026-01-01T17:32:34.557Z" },
     { url = "https://files.pythonhosted.org/packages/29/7d/5945b5af29534641820d3bd7b00962abbbdfee84ec7e19f0d5b3175f9a31/pynacl-1.6.2-cp38-abi3-win_arm64.whl", hash = "sha256:834a43af110f743a754448463e8fd61259cd4ab5bbedcf70f9dabad1d28a394c", size = 184801, upload-time = "2026-01-01T17:32:36.309Z" },
+]
+
+[[package]]
+name = "pypdf"
+version = "7.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/eb/29d0fc2724ebf0d78be78e6d3f48b2eb3bb44440136b666a0becc2ce99b9/pypdf-7.4.2.tar.gz", hash = "sha256:f1051628b0743fbbb547b7d2a2cfac8a66dafd038605502b8a0f5fd815ce9f59", size = 7301874, upload-time = "2026-12-19T09:25:11.256Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/22/9e/d1dfa9f3fe72390050fff365c34137aab93f9d46771046fdd33ba0281ada/pypdf-7.4.2-py3-none-any.whl", hash = "sha256:50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7", size = 441183, upload-time = "2026-12-19T09:25:08.781Z" },
 ]
 
 [[package]]

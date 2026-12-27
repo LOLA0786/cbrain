@@ -47,7 +47,10 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Install locked development, PrivateVault, and knowledge dependencies
-        run: uv sync --locked --extra dev --extra privatevault --extra desk --extra knowledge
+        run: uv sync --locked --extra dev --extra privatevault --extra desk --extra mail --extra knowledge
+
+      - name: Install a mail server for the mail guard's tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dovecot-imapd
 
       - name: Verify PrivateVault conformance dependencies
         run: |
@@ -76,6 +79,8 @@ jobs:
         run: uv run python -m pytest -q tests/adversary/
 
       - name: Full test suite
+        env:
+          CBRAIN_DOVECOT: "1"
         run: uv run python -m pytest -q
 
       - name: Compile Python sources

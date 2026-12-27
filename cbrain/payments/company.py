@@ -21,6 +21,7 @@ from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
 from cbrain.execution.approval import GUARDS_CLEAR
 from cbrain.execution.tls import PeerIdentityError, require_peer_identity
+from cbrain.guards.codes import mail_guard
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
 ACCOUNT, VENDOR, LIMIT = KINDS = ("accept_account", "accept_vendor", "raise_limit")
@@ -74,6 +75,7 @@ class Company:
     names: Mapping[str, str]
     everywhere: Mapping[str, Step]  # for all firms: `ANYWHERE`
     book_pin: str
+    mail_guard: str | None = None  # its mode, if there is one
 
     @classmethod
     def read(cls, raw: object) -> Company:
@@ -82,12 +84,14 @@ class Company:
             "company",
             needed=("organisation_id", "agent_id", "firms", "people", "steps")
             + ("restart", "vendor_book_peer_identity"),
-            optional=("end_warnings",),
+            optional=("end_warnings", "mail_guard"),
         )
         try:
             pin = require_peer_identity(value["vendor_book_peer_identity"])
         except PeerIdentityError as exc:
             raise ConfigurationError(f"vendor_book_peer_identity: {exc}") from exc
+        if (mail_guard := value.get("mail_guard")) not in (None, "observe", "enforce"):
+            raise ConfigurationError('mail_guard must be "observe" or "enforce"')
         usual = value["steps"]
         firms = {}
         for key, item in _entries(value["firms"], "firms"):
@@ -132,6 +136,7 @@ class Company:
                 if name in value
             },
             book_pin=pin,
+            mail_guard=mail_guard,
         )
         company._somebody_can()
         return company
@@ -146,7 +151,7 @@ class Company:
             for step in firm.steps
         ]
         restart = f"After a stop: {_wanted(self.everywhere[RESTART])}"
-        return {
+        files = {
             "approval-policy.json": self._approval_policy(),
             "operations.json": {
                 "spec": "pv-operations/0.1",
@@ -214,6 +219,13 @@ class Company:
                 ]
             },
         }
+        if self.mail_guard:
+            covers = [name for name, _, _ in actions]
+            files["guards.json"] = {
+                "spec": "pv-guards/0.1",
+                "guards": [mail_guard(self.mail_guard, covers)],
+            }
+        return files
 
     def _approval_policy(self) -> dict[str, Any]:
         return {

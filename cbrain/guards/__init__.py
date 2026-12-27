@@ -1,1 +1,1 @@
-"""The company's side of PrivateVault's guards: ending a finding by a signature."""
+"""Guards that report to PrivateVault, and how a person ends what they reported."""
