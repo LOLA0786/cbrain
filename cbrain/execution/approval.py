@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS approval_questions (
 _COLUMNS = "SELECT name FROM pragma_table_info('approval_questions')"
 _APPROVAL_FIELDS = {"request", "artifact", "approver_authority_receipt"}
 _ANSWERS = {"APPROVE": QuestionState.APPROVED, "DENY": QuestionState.REFUSED}
+# To end a guard's finding is approved like an action, and handed to PrivateVault by
+# cbrain.guards. No sidecar runs it.
+GUARDS_CLEAR = "guards.clear"
+_ENDED = {
+    QuestionState.EXPIRED,
+    QuestionState.DONE,
+    QuestionState.UNKNOWN,
+    QuestionState.STOPPED,
+}
 _AFTER = {
     ExecutionStatus.EXECUTED: QuestionState.DONE,
     ExecutionStatus.INDETERMINATE: QuestionState.UNKNOWN,
@@ -165,8 +174,18 @@ class SqliteApprovals:
         binding: DecisionBinding,
         decision: PrivateVaultDecision,
     ) -> None:
+        self.put(action, binding, reason=decision.reason, warnings=decision.warnings)
+
+    def put(
+        self,
+        action: ActionIntent,
+        binding: DecisionBinding,
+        *,
+        reason: str,
+        warnings: Sequence[GuardWarning] = (),
+    ) -> None:
         now = self._clock()
-        warnings = json.dumps([asdict(one) for one in decision.warnings])
+        said = json.dumps([asdict(one) for one in warnings])
         with self._change() as db:
             row = self._row(db, action.request_id)
             if row is None:
@@ -179,18 +198,18 @@ class SqliteApprovals:
                         _digest(binding),
                         _intent_json(action),
                         json.dumps(binding.execution_action),
-                        decision.reason,
+                        reason,
                         QuestionState.WAITING.value,
                         now,
                         now + self._ttl,
-                        warnings,
+                        said,
                     ),
                 )
                 return
             self._require_same(row, binding)
             told_since = (
                 row["state"] == QuestionState.WAITING
-                and (row["warnings"] or "[]") != warnings
+                and (row["warnings"] or "[]") != said
             )
             if row["state"] == QuestionState.RUNNING or told_since:
                 # PrivateVault did not take the approval, and its reason says why. Or a
@@ -200,10 +219,10 @@ class SqliteApprovals:
                     " asked_at=?, expires_at=?, warnings=? WHERE request_id=?",
                     (
                         QuestionState.WAITING.value,
-                        decision.reason,
+                        reason,
                         now,
                         now + self._ttl,
-                        warnings,
+                        said,
                         action.request_id,
                     ),
                 )
@@ -245,6 +264,23 @@ class SqliteApprovals:
         if row is None:
             raise ApprovalError("there is no such question")
         return _question(row)
+
+    def number_for(
+        self, prefix: str, what: str, *, again: bool
+    ) -> tuple[str, QuestionState | None]:
+        """The number for a new question about this, or the one that is open or was
+        answered no. One that was done or may have been is asked anew."""
+        digest = hashlib.sha256(what.encode()).hexdigest()[:16]
+        for count in range(1, 1000):
+            request_id = f"{prefix}-{digest}-{count}"
+            try:
+                state = self.question(request_id).state
+            except ApprovalError:
+                return request_id, None
+            if state in _ENDED or (again and state is QuestionState.REFUSED):
+                continue
+            return request_id, state
+        raise ApprovalError("this was asked too often")
 
     def answer(
         self,
@@ -367,6 +403,7 @@ def run_approved(
     return [
         resume(runtime, approvals, question.intent.request_id)
         for question in approvals.questions(QuestionState.APPROVED)
+        if question.intent.capability != GUARDS_CLEAR
     ]
 
 
@@ -421,6 +458,7 @@ def _people(signed: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 __all__ = [
+    "GUARDS_CLEAR",
     "ApprovalError",
     "Approvals",
     "NewWarning",

@@ -197,5 +197,20 @@
       "stop": { "hinglish": "Rokne ka number", "hi": "रोकने का नंबर", "en": "Number of the stop" }
     },
     "main": ["stopped_by", "stopped_at", "checked_by"]
+  },
+  "guards.clear": {
+    "en": {
+      "ask": "End this warning?",
+      "yes": "Yes, end it",
+      "no": "No, keep it",
+      "note": "After a yes nothing is held for it any more. \"wrong\" is a false alarm. \"settled\" was true, and is dealt with."
+    },
+    "labels": {
+      "because": { "en": "Why it can end" },
+      "guard": { "en": "Which guard" },
+      "since": { "en": "Known since" },
+      "held": { "en": "Payments and questions it met" },
+      "checked_by": { "en": "Who wants to end it" }
+    }
   }
 }

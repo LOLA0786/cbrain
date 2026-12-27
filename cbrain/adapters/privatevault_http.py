@@ -101,13 +101,6 @@ class PrivateVaultHttpTransport:
         path: str,
         payload: Mapping[str, Any],
     ) -> HttpJsonResponse:
-        if (
-            not isinstance(path, str)
-            or not path.startswith("/")
-            or path.startswith("//")
-        ):
-            raise ValueError("path must be an absolute origin path")
-
         try:
             request_body = json.dumps(
                 dict(payload),
@@ -121,13 +114,26 @@ class PrivateVaultHttpTransport:
                 "request payload must contain finite JSON values"
             ) from exc
 
+        return self._send("POST", path, request_body)
+
+    def get_json(self, path: str) -> HttpJsonResponse:
+        return self._send("GET", path, None)
+
+    def _send(self, method: str, path: str, body: bytes | None) -> HttpJsonResponse:
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+        ):
+            raise ValueError("path must be an absolute origin path")
+
         connection = self._new_connection()
 
         try:
             connection.request(
-                "POST",
+                method,
                 f"{self._base_path}{path}",
-                body=request_body,
+                body=body,
                 headers=self._request_headers(),
             )
             response = connection.getresponse()

@@ -25,7 +25,7 @@ from cbrain.desk.people import (
     key_id_of,
     warnings_digest,
 )
-from cbrain.execution.approval import ApprovalError, SqliteApprovals
+from cbrain.execution.approval import GUARDS_CLEAR, ApprovalError, SqliteApprovals
 
 SPEC = "cbrain-approval-register/0.2"
 _BEFORE_WARNINGS = "cbrain-approval-register/0.1"
@@ -246,12 +246,19 @@ def _row(paper: Mapping[str, Any]) -> dict[str, str]:
         "approved_up_to": signed.get("up_to_paise", ""),
         "to_be_paid": said.get("to_be_paid", ""),
         "paid_in_30_days_before": said.get("went_before", ""),
-        "warnings": "; ".join(one["says"] for one in seen.get("warnings", [])),
+        "warnings": "; ".join(_warned(request["action"], seen)),
         "question": seen["ask"],
         "result": _RESULTS[paper["result"]],
         "privatevault_decision": paper["decision_id"] or "",
         "request": request["request_id"],
     }
+
+
+def _warned(action: Mapping[str, Any], seen: Mapping[str, Any]) -> list[str]:
+    """The warnings that were read, or the ones that this person ended."""
+    if action["action"] != GUARDS_CLEAR:
+        return [one["says"] for one in seen.get("warnings", [])]
+    return [v for name, v in action["parameters"].items() if name != "because"]
 
 
 def _cell(text: str) -> str:

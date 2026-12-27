@@ -92,7 +92,8 @@ class Wording:
         values = question.execution_action["parameters"]
         ask, yes, no = _UNKNOWN[language]
         note = ""
-        words = entry.get(language)
+        # A wording may be in English only.
+        words = entry.get(language, entry.get("en"))
         if words is not None and all(
             name in values for name, _ in _PLACE.findall(words["ask"])
         ):
@@ -101,7 +102,8 @@ class Wording:
         labels, spoken = entry.get("labels", {}), entry.get("values", {})
 
         def label(name: str) -> str:
-            text: str = labels.get(name, {}).get(language, visible(name))
+            texts = labels.get(name, {})
+            text: str = texts.get(language, texts.get("en", visible(name)))
             return text
 
         def order(name: str) -> int:

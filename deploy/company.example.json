@@ -100,5 +100,12 @@
     "require": {
       "promoter": 1
     }
+  },
+  "end_warnings": {
+    "approvals": 1,
+    "roles": [
+      "cfo",
+      "promoter"
+    ]
   }
 }

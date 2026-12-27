@@ -36,6 +36,22 @@ words from a mail or from the guard.
 
 The page's own words around a warning are in English in all three languages.
 
+A yes lets one action pass. The warning itself stays until a person ends it:
+
+```bash
+cbrain-guards show  /etc/cbrain/guards.json
+cbrain-guards clear /etc/cbrain/guards.json gf-1a2b3c --because wrong --wait 60
+```
+
+`wrong` is a false alarm and is counted as one; `settled` was true and is dealt with.
+The question goes to the desk. PrivateVault puts its own sentence about the warning into
+what gets signed, so the computer that asks cannot show the owner another one.
+
+- `deploy/guards.example.json` shows the configuration. The key has PrivateVault's scope
+  `guards:read`, and `key_name` is its name there.
+- `end_warnings` in the company file says who may end one, at every firm. Without it, or
+  without a rule for `guards.clear` in your own approval policy, nobody can.
+
 ## Set it up
 
 ```bash
