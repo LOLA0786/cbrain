@@ -233,6 +233,7 @@ class World:
                     "destination": "accounts",
                     "operation": OPERATION,
                     "parameters_schema": {"type": "object"},
+                    "moves": False,
                 }
             ],
         )
@@ -296,7 +297,7 @@ class World:
 
     def privatevault(self) -> Any:
         port = self.ports["privatevault"]
-        command = ["-m", "uvicorn", "api.server:app", "--port", str(port)]
+        command = ["-m", "uvicorn", "agent_dna.api.server:app", "--port", str(port)]
         environment = dict(self.settings.environment)
         return process(command, port, environment, self.folder / "privatevault.log")
 

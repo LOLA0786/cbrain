@@ -1,6 +1,6 @@
 """The decision-to-permit HTTP contract against the pinned PrivateVault server.
 
-Everything on the PrivateVault side is the real pinned `api.server`: API-key
+Everything on the PrivateVault side is the real pinned server: API-key
 authentication, the grants and policy files, DRP 0.2 sealing on `/v1/decide`,
 and the sealed-ALLOW binding on `/v1/authorize`. Everything on the CBrain side
 is the production client code: `PrivateVaultDecisionClient`,

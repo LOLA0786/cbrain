@@ -8,7 +8,7 @@ Evidence levels:
 | Level | Meaning |
 |-------|---------|
 | `unit` | In-process pytest, no external network authority |
-| `real-server` | Pinned PrivateVault `api.server` via TestClient |
+| `real-server` | Pinned PrivateVault server via TestClient |
 | `independent-process` | Separate process / mTLS sidecar path |
 | `ci-isolation` | Compose network probe (`CBRAIN_ISOLATION=1`) |
 | `live` | Real provider/DB with explicit live gate |

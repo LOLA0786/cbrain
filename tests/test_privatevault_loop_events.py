@@ -202,6 +202,7 @@ def secure_pv(tmp_path, monkeypatch):
                 "destination": "erp-sandbox.example",
                 "operation": "POST /v1/purchase-orders",
                 "parameters_schema": {"type": "object"},
+                "moves": False,  # this sandbox pays nothing
             }
         ],
     ) as server:

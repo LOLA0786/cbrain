@@ -44,9 +44,10 @@ action once the signed approval is in.
 
 ## What was tested, and what was not
 
-`tests/test_sidecar_process.py` runs PrivateVault v0.6.2, the sidecar and the agent as
-three processes on one machine with mutual TLS, against a test target. It covers a
-used permit, a stolen one, a changed one, a restart, a stop and a kill in the middle.
+`tests/test_sidecar_process.py` runs PrivateVault (the commit in `upstreams.lock.json`),
+the sidecar and the agent as three processes on one machine with mutual TLS, against a
+test target. It covers a used permit, a stolen one, a changed one, a restart, a stop and a
+kill in the middle.
 
 - The network is not part of it. That the agent cannot reach the target past the
   sidecar is the deployment's work; see `docs/sidecar-isolation.md`.

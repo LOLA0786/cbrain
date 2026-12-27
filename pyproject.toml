@@ -42,10 +42,10 @@ crewai = [
     "crewai>=1.15.9",
 ]
 privatevault = [
-    "privatevault-agent-dna",
+    "privatevault",
 ]
 desk = [
-    "privatevault-agent-dna",
+    "privatevault",
     "starlette>=1.0",
     "uvicorn>=0.34",
 ]
@@ -84,7 +84,7 @@ warn_unused_configs = true
 exclude = "(^cbrain/dashboard)"
 
 [tool.uv.sources]
-privatevault-agent-dna = { path = "../privatevault-agent-dna", editable = true }
+privatevault = { path = "../privatevault-agent-dna", editable = true }
 
 [tool.uv]
 conflicts = [

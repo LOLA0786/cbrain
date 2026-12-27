@@ -450,7 +450,11 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
         assert [entry["capability"] for entry in listed] == names
     assert list(files["routes.json"]) == names
     schema = files["operations.json"]["operations"][0]["parameters_schema"]
-    assert schema["properties"]["firm"] == {"const": "steel"}
+    *asked, restart = files["operations.json"]["operations"]
+    names = {"bank account": ["account"], "IFSC": ["ifsc"]}
+    assert all((one["moves"], one["names"]) == (False, names) for one in asked)
+    assert restart["moves"] is False and "names" not in restart
+    assert schema["properties"]["firm"] == {"type": "string", "const": "steel"}
     assert schema["properties"]["up_to_paise"]["maximum"] == 5_00_000_00
     assert schema["additionalProperties"] is False
     (large,) = [
