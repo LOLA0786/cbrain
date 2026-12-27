@@ -57,7 +57,7 @@ def _run(args: argparse.Namespace) -> None:
         "config",
         needed=("listen", "tls", "database")
         + ("read_token_environment_variable", "write_token_environment_variable"),
-        optional=("stop_token_environment_variable",),
+        optional=("stop_token_environment_variable", "ask_token_environment_variable"),
     )
     book = Book(strict.path(config, "database"))
     if args.command == "learn":
@@ -86,7 +86,7 @@ def _run(args: argparse.Namespace) -> None:
     listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
     tls = strict.object_of(config["tls"], "tls", needed=("certificate", "key"))
     tokens = {}
-    for name in ("read_token", "write_token", "stop_token"):
+    for name in ("read_token", "write_token", "stop_token", "ask_token"):
         if f"{name}_environment_variable" not in config:
             continue
         variable = strict.text(config, f"{name}_environment_variable")

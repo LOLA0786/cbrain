@@ -291,7 +291,8 @@ def test_a_line_that_stays_open_does_not_hold_up_a_restart(world, tmp_path, serv
     path = tmp_path / "server.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     tokens = {
-        f"VENDOR_BOOK_{name}_TOKEN": name * 9 for name in ("READ", "WRITE", "STOP")
+        f"VENDOR_BOOK_{name}_TOKEN": name * 11
+        for name in ("READ", "WRITE", "STOP", "ASK")
     }
     command = ["-m", program, "serve", str(path)]
     with process(command, port, tokens, tmp_path / "server.log") as running:
