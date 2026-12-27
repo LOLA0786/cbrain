@@ -1,0 +1,10 @@
+{
+  "organisation_id": "company.example",
+  "privatevault": {
+    "address": "https://privatevault.company.example",
+    "key_name": "guards",
+    "key_environment_variable": "PV_GUARDS_KEY"
+  },
+  "approvals": "/var/lib/cbrain/approvals.db",
+  "question_minutes": 1440
+}

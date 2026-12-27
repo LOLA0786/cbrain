@@ -19,11 +19,13 @@ from typing import Any
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
+from cbrain.execution.approval import GUARDS_CLEAR
 from cbrain.execution.tls import PeerIdentityError, require_peer_identity
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
 ACCOUNT, VENDOR, LIMIT = KINDS = ("accept_account", "accept_vendor", "raise_limit")
 RESTART = "payments.restart"  # and whether to go on after everything was stopped
+ANYWHERE = {RESTART: "restart", GUARDS_CLEAR: "end_warnings"}  # and in the file
 DESTINATION = "vendor-book"
 OPERATION, RESTART_OPERATION = "POST /v1/accounts", "POST /v1/restart"
 PARAMETERS = (
@@ -70,7 +72,7 @@ class Company:
     firms: Mapping[str, Firm]
     roles: Mapping[str, Mapping[str, tuple[str, ...]]]  # person: firm: roles
     names: Mapping[str, str]
-    restart: Step
+    everywhere: Mapping[str, Step]  # for all firms: `ANYWHERE`
     book_pin: str
 
     @classmethod
@@ -80,6 +82,7 @@ class Company:
             "company",
             needed=("organisation_id", "agent_id", "firms", "people", "steps")
             + ("restart", "vendor_book_peer_identity"),
+            optional=("end_warnings",),
         )
         try:
             pin = require_peer_identity(value["vendor_book_peer_identity"])
@@ -123,7 +126,11 @@ class Company:
             firms=firms,
             roles=roles,
             names=names,
-            restart=_restart(value["restart"]),
+            everywhere={
+                action: _anywhere(value[name], name)
+                for action, name in ANYWHERE.items()
+                if name in value
+            },
             book_pin=pin,
         )
         company._somebody_can()
@@ -138,7 +145,7 @@ class Company:
             for firm in self.firms.values()
             for step in firm.steps
         ]
-        restart = f"After a stop: {_wanted(self.restart)}"
+        restart = f"After a stop: {_wanted(self.everywhere[RESTART])}"
         return {
             "approval-policy.json": self._approval_policy(),
             "operations.json": {
@@ -218,7 +225,7 @@ class Company:
                         for firm, held in by_firm.items()
                         for role in held
                     ]
-                    # A stop is for all firms. So is who may end it.
+                    # A stop is for all firms, and so is a guard's warning.
                     + [f"*/{role}" for role in self._everywhere(person)]
                 }
                 for person, by_firm in self.roles.items()
@@ -240,14 +247,14 @@ class Company:
             ]
             + [
                 {
-                    "capability": RESTART,
-                    "min_approvals": self.restart.approvals,
-                    "roles": [f"*/{role}" for role in self.restart.roles],
+                    "capability": action,
+                    "min_approvals": step.approvals,
+                    "roles": [f"*/{role}" for role in step.roles],
                     "require": {
-                        f"*/{role}": count
-                        for role, count in self.restart.require.items()
+                        f"*/{role}": count for role, count in step.require.items()
                     },
                 }
+                for action, step in self.everywhere.items()
             ],
         }
 
@@ -272,13 +279,15 @@ class Company:
                         f"{firm.name}, step {step.number}: it wants {_wanted(step)},"
                         f" and only {len(able)} of your people can sign it"
                     )
-        rule = policy.rule_for(RESTART)
-        able = [p for p in self.roles if policy.roles_of(p) & rule.roles]
-        if not policy.evaluate(RESTART, able).ok:
-            raise ConfigurationError(
-                f"restart: it wants {_wanted(self.restart)}, and only {len(able)} of"
-                " your people can sign it. The role has to be theirs at every firm"
-            )
+        for action, step in self.everywhere.items():
+            rule = policy.rule_for(action)
+            able = [p for p in self.roles if policy.roles_of(p) & rule.roles]
+            if not policy.evaluate(action, able).ok:
+                raise ConfigurationError(
+                    f"{ANYWHERE[action]}: it wants {_wanted(step)}, and only"
+                    f" {len(able)} of your people can sign it. The role has to be"
+                    " theirs at every firm"
+                )
 
 
 def capability(kind: str, firm: str, step: Step) -> str:
@@ -321,11 +330,11 @@ _RESTART_SCHEMA = {
 }
 
 
-def _restart(raw: object) -> Step:
+def _anywhere(raw: object, name: str) -> Step:
     value = strict.object_of(
-        raw, "restart", needed=("approvals", "roles"), optional=("require",)
+        raw, name, needed=("approvals", "roles"), optional=("require",)
     )
-    return Step(0, 0, *_who(value, "restart"))
+    return Step(0, 0, *_who(value, name))
 
 
 def _steps(raw: object, where: str) -> tuple[Step, ...]:

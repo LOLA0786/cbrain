@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import getpass
-import hashlib
 from datetime import datetime
 
 from cbrain.contracts import ActionIntent
@@ -15,12 +14,6 @@ from cbrain.payments.check import Finding, Result, vendor_id_for
 from cbrain.payments.company import ACCOUNT, LIMIT, RESTART, VENDOR, Firm, capability
 
 _KINDS = {Finding.CHANGED: ACCOUNT, Finding.NEW: VENDOR, Finding.ABOVE: LIMIT}
-_ENDED = {
-    QuestionState.EXPIRED,
-    QuestionState.DONE,
-    QuestionState.UNKNOWN,
-    QuestionState.STOPPED,
-}
 
 
 class NotAsked(ApprovalError):
@@ -137,20 +130,8 @@ def _put(gateway: Gateway, intent: ActionIntent) -> QuestionState:
 def _question(
     gateway: Gateway, what: str, *, again: bool
 ) -> tuple[str, QuestionState | None]:
-    """The number for a new question, or the one that is open or was answered no."""
-    digest = hashlib.sha256(what.encode()).hexdigest()[:16]
-    for count in range(1, 1000):
-        request_id = f"accept-{digest}-{count}"
-        try:
-            state = gateway.approvals.question(request_id).state
-        except ApprovalError:
-            return request_id, None
-        # The book was read just now and does not allow it. So one that was done or may
-        # have been is asked for anew: to accept twice does no harm.
-        if state in _ENDED or (again and state is QuestionState.REFUSED):
-            continue
-        return request_id, state
-    raise ApprovalError("this account was asked for too often")
+    # The book was read just now and does not allow it. To accept twice does no harm.
+    return gateway.approvals.number_for("accept", what, again=again)
 
 
 def _user() -> str:

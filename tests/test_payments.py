@@ -465,6 +465,14 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     assert large["min_approvals"] == 2
     assert large["roles"] == ["steel/cfo", "steel/promoter"]
     assert large["require"] == {"steel/promoter": 1}
+    ending = files["approval-policy.json"]["rules"][-1]
+    assert (ending["capability"], ending["min_approvals"]) == ("guards.clear", 1)
+    assert ending["roles"] == ["*/cfo", "*/promoter"]
+
+    # Without it nobody can: PrivateVault refuses what no rule covers.
+    older = {k: v for k, v in COMPANY.items() if k != "end_warnings"}
+    rules = Company.read(older).files()["approval-policy.json"]["rules"]
+    assert "guards.clear" not in [rule["capability"] for rule in rules]
 
 
 def test_a_step_can_want_two_of_a_kind():
@@ -504,6 +512,13 @@ def test_a_step_can_want_two_of_a_kind():
         ),
         (lambda c: c["restart"].update(approvals=3), "only 2 of your people"),
         (lambda c: c["restart"].update(approvals=0), "1 or more"),
+        (
+            lambda c: c.update(
+                end_warnings={"approvals": 1, "roles": ["accounts-head"]}
+            ),
+            "'guards.clear': no listed approver",
+        ),
+        (lambda c: c.update(end_warnings=["cfo"]), "end_warnings"),
         # A stop is for all firms. A CFO of one of them does not end it.
         (
             lambda c: c["people"]["cfo@company.example"].update(

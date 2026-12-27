@@ -27,7 +27,9 @@ from desk_world import (  # noqa: E402
     desk_command,
 )
 
+from cbrain.adapters.privatevault_http import PrivateVaultHttpTransport  # noqa: E402
 from cbrain.execution.approval import QuestionState  # noqa: E402
+from cbrain.guards.clearing import Clearing  # noqa: E402
 
 YES, NO = "Haan, payment rokein", "Nahi, chalne dein"
 OPEN = "Fingerprint se kholein"
@@ -323,6 +325,34 @@ def test_a_warning_cannot_be_hidden_or_changed_on_the_way(world, phone, held):
     phone.tap(YES)
     phone.sees("Jo dikhaya gaya aur jo sign hona tha woh alag hai")
     assert state(world, "w-3") is QuestionState.WAITING
+
+
+def test_a_warning_is_ended_on_the_phone(world, phone):
+    world.report("V-71")
+    key = world.settings.api_keys["guards"]
+    clearing = Clearing(
+        PrivateVaultHttpTransport(
+            base_url=f"http://127.0.0.1:{world.ports['privatevault']}",
+            headers_provider=lambda: {"X-API-Key": key},
+            allow_insecure_localhost=True,
+        ),
+        world.approvals,
+        organisation_id=ORG,
+        reader="guards",
+    )
+
+    def about_it() -> list[str]:
+        listed = clearing.overview()["findings"]
+        return [one["finding_id"] for one in listed if "V-71" in one["about"]]
+
+    request_id, _ = clearing.ask(about_it(), "wrong")
+    phone.tap(OPEN)
+    phone.sees("End this warning?")
+    phone.sees(f"vendor V-71: {WARNING}")
+    phone.tap("Yes, end it")
+    phone.sees("Haan ho gayi")
+    assert clearing.hand_in(request_id) is QuestionState.DONE
+    assert about_it() == []
 
 
 def test_the_values_shown_are_those_that_get_signed(world, phone):
