@@ -8,6 +8,7 @@ import grp
 import os
 import pwd
 import shutil
+import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
@@ -19,6 +20,72 @@ from sidecar_world import free_port, process
 
 USER, OPEN_SESAME = "vendors@sharma-steel.example", "the-mailbox-password"
 _NOBODY = "nobody"
+
+
+# Dovecot has renamed its settings with 2.4, and starts with neither the other's.
+_UNTIL_2_3 = """
+ssl_cert = <@CERTIFICATE@
+ssl_key = <@KEY@
+mail_location = maildir:@FOLDER@/Maildir
+passdb {
+  driver = static
+  args = password=@WORD@
+}
+userdb {
+  driver = static
+  args = uid=@UID@ gid=@GID@ home=@FOLDER@/home
+}
+"""
+_FROM_2_4 = """
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+ssl_server_cert_file = @CERTIFICATE@
+ssl_server_key_file = @KEY@
+mail_driver = maildir
+mail_path = @FOLDER@/Maildir
+passdb static {
+  password = @WORD@
+}
+userdb static {
+  fields {
+    uid = @UID@
+    gid = @GID@
+    home = @FOLDER@/home
+  }
+}
+"""
+_COMMON = """
+base_dir = @FOLDER@/run
+state_dir = @FOLDER@/state
+log_path = @FOLDER@/dovecot.log
+protocols = imap
+listen = 127.0.0.1
+ssl = required
+default_internal_user = @USER@
+default_login_user = @USER@
+default_internal_group = @GROUP@
+first_valid_uid = 1
+service imap-login {
+  chroot =
+  inet_listener imap {
+    port = 0
+  }
+  inet_listener imaps {
+    port = @PORT@
+  }
+}
+service anvil {
+  chroot =
+}
+service stats {
+  chroot =
+}
+"""
+
+
+def _version(program: str) -> tuple[int, ...]:
+    said = subprocess.run([program, "--version"], capture_output=True, text=True)
+    return tuple(int(part) for part in said.stdout.split()[0].split(".")[:2])
 
 
 def dovecot() -> str:
@@ -43,46 +110,21 @@ class MailServer:
         self.empty()
         # Its name is not always the user's, for example on GitHub's machines.
         group = grp.getgrgid(self.owner.pw_gid).gr_name
-        (folder / "dovecot.conf").write_text(
-            f"""
-base_dir = {folder}/run
-state_dir = {folder}/state
-log_path = {folder}/dovecot.log
-protocols = imap
-listen = 127.0.0.1
-ssl = required
-ssl_cert = <{certificate}
-ssl_key = <{key}
-default_internal_user = {self.owner.pw_name}
-default_login_user = {self.owner.pw_name}
-default_internal_group = {group}
-first_valid_uid = 1
-mail_location = maildir:{self.maildir}
-passdb {{
-  driver = static
-  args = password={OPEN_SESAME}
-}}
-userdb {{
-  driver = static
-  args = uid={self.owner.pw_uid} gid={self.owner.pw_gid} home={folder}/home
-}}
-service imap-login {{
-  chroot =
-  inet_listener imap {{
-    port = 0
-  }}
-  inet_listener imaps {{
-    port = {self.port}
-  }}
-}}
-service anvil {{
-  chroot =
-}}
-service stats {{
-  chroot =
-}}
-"""
-        )
+        new = _version(self.program) >= (2, 4)
+        settings = (_FROM_2_4 if new else _UNTIL_2_3) + _COMMON
+        for name, value in {
+            "FOLDER": str(folder),
+            "CERTIFICATE": certificate,
+            "KEY": key,
+            "USER": self.owner.pw_name,
+            "GROUP": group,
+            "UID": str(self.owner.pw_uid),
+            "GID": str(self.owner.pw_gid),
+            "PORT": str(self.port),
+            "WORD": OPEN_SESAME,
+        }.items():
+            settings = settings.replace(f"@{name}@", value)
+        (folder / "dovecot.conf").write_text(settings)
 
     def empty(self) -> None:
         """A new mailbox, which numbers its mails anew."""

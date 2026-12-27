@@ -7,6 +7,7 @@ and no key, and is ended when it takes too long or too much. A scanned page has 
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import sys
 
@@ -22,7 +23,8 @@ def text_of(content: bytes) -> str | None:
             input=content,
             capture_output=True,
             timeout=SECONDS,
-            env={},
+            # Some Pythons find their own library through this. Nothing else.
+            env={n: os.environ[n] for n in ("LD_LIBRARY_PATH",) if n in os.environ},
             check=False,
         )
     except subprocess.TimeoutExpired:

@@ -218,9 +218,11 @@ def test_the_reader_of_a_pdf_gets_no_secret(monkeypatch):
         raise pdf.subprocess.TimeoutExpired(command, 1)
 
     monkeypatch.setenv("MAIL_GUARD_PASSWORD", "x")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/python/lib")
     monkeypatch.setattr(pdf.subprocess, "run", run)
     assert pdf.text_of(b"") is None
-    assert seen["env"] == {} and seen["timeout"] == pdf.SECONDS
+    assert seen["env"] == {"LD_LIBRARY_PATH": "/python/lib"}
+    assert seen["timeout"] == pdf.SECONDS
 
 
 def test_what_nobody_has_read_is_named():
