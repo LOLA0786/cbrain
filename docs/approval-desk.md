@@ -70,7 +70,7 @@ wording, may use `{entry}` and `{agent}`. `channel.write` is also the name of a 
 one agent to another; a held one is shown like any other action.
 
 The page cannot tell whether somebody has read what was on the screen, or whether a text is
-true.
+true. [The agent's side](memory.md) puts these questions and writes after the yes.
 
 ## Set it up
 
