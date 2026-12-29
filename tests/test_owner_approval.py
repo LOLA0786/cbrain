@@ -283,3 +283,39 @@ def test_without_a_place_to_ask_nothing_runs(world, monkeypatch):
     assert result.status is ExecutionStatus.CONTROL_FAILURE
     assert result.reason == "approval_not_asked:ZeroDivisionError"
     assert world.ran == []
+
+
+def test_which_question_counts_when_it_was_asked_more_than_once(world):
+    """The last one that somebody answered, or that is open."""
+    answers = world.approvals
+
+    def number(again=False):
+        return answers.number_for("req", "x", again=again)
+
+    def answer(request_id, decision) -> None:
+        question = world.ask(request_id)
+        signed = sign(world.home, question)
+        if decision == "DENY":
+            signed["artifact"]["decision"] = "DENY"
+        answers.answer(request_id, signed)
+
+    first, nobody = number()
+    assert nobody is None
+    answer(first, "DENY")
+    assert number() == (first, QuestionState.REFUSED)
+    second, nobody = number(again=True)
+    assert second != first and nobody is None
+    world.ask(second)
+    assert number() == number(again=True) == (second, QuestionState.WAITING)
+    # Nobody answers it. The no still stands, and has to be asked about on purpose.
+    world.now += 601
+    assert answers.questions(QuestionState.WAITING) == []
+    assert number() == (first, QuestionState.REFUSED)
+    third, nobody = number(again=True)
+    assert third not in (first, second) and nobody is None
+    answer(third, "APPROVE")
+    assert number() == number(again=True) == (third, QuestionState.APPROVED)
+    assert world.run(intent(PO_AMEND, request_id=third)).tool_executed
+    # Done, and wanted once more: a new question, and the old no is over.
+    fourth, nobody = number()
+    assert fourth not in (first, second, third) and nobody is None

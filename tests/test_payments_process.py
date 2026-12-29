@@ -172,6 +172,10 @@ def test_the_owners_no_stays_a_no(world, capsys):
     assert waiting(world) == [] and ready(world) == []
     assert world.command("check", file, "--ask-again") == 1
     assert len(waiting(world)) == 1
+    capsys.readouterr()
+    assert world.command("check", file) == 1  # the new question counts, not the old no
+    assert "the approver said NO" not in capsys.readouterr().out
+    assert len(waiting(world)) == 1
 
 
 def test_nobody_is_asked_to_accept_a_broken_number(world, capsys):

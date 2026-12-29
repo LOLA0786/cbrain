@@ -273,17 +273,20 @@ class SqliteApprovals:
         self, prefix: str, what: str, *, again: bool
     ) -> tuple[str, QuestionState | None]:
         """The number for a new question about this, or the one that is open or was
-        answered no. One that was done or may have been is asked anew."""
+        answered no. One that was done or may have been is asked anew. A no stands until
+        a later question is answered, not until one runs out of time."""
         digest = hashlib.sha256(what.encode()).hexdigest()[:16]
+        stands: tuple[str, QuestionState] | None = None
         for count in range(1, 1000):
             request_id = f"{prefix}-{digest}-{count}"
             try:
                 state = self.question(request_id).state
             except ApprovalError:
-                return request_id, None
-            if state in _ENDED or (again and state is QuestionState.REFUSED):
+                return stands or (request_id, None)
+            if state in (QuestionState.EXPIRED, QuestionState.STOPPED):
                 continue
-            return request_id, state
+            ended = state in _ENDED or (again and state is QuestionState.REFUSED)
+            stands = None if ended else (request_id, state)
         raise ApprovalError("this was asked too often")
 
     def answer(
