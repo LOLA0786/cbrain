@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: LOLA0786/privatevault-agent-dna
-          ref: 4924aefa106d54a7712420e86761826a2f967255
+          ref: 59810ee564bad3efad85f2223b9723497e0ff8e9
           path: privatevault-agent-dna
           ssh-key: ${{ secrets.PRIVATEVAULT_REPO_SSH_KEY }}
           persist-credentials: false
@@ -142,7 +142,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: LOLA0786/privatevault-agent-dna
-          ref: 4924aefa106d54a7712420e86761826a2f967255
+          ref: 59810ee564bad3efad85f2223b9723497e0ff8e9
           path: privatevault-agent-dna
           ssh-key: ${{ secrets.PRIVATEVAULT_REPO_SSH_KEY }}
           persist-credentials: false
@@ -209,7 +209,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: LOLA0786/privatevault-agent-dna
-          ref: 4924aefa106d54a7712420e86761826a2f967255
+          ref: 59810ee564bad3efad85f2223b9723497e0ff8e9
           path: privatevault-agent-dna
           ssh-key: ${{ secrets.PRIVATEVAULT_REPO_SSH_KEY }}
           persist-credentials: false
@@ -259,7 +259,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: LOLA0786/privatevault-agent-dna
-          ref: 4924aefa106d54a7712420e86761826a2f967255
+          ref: 59810ee564bad3efad85f2223b9723497e0ff8e9
           path: privatevault-agent-dna
           ssh-key: ${{ secrets.PRIVATEVAULT_REPO_SSH_KEY }}
           persist-credentials: false
