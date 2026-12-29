@@ -66,6 +66,8 @@ const WORDS = {
     old_link: "This link is too old, or was used already. Ask the office for a new one.", late: "This took too long. Please try again.",
     not_allowed: "This phone may not say yes yet. Ask the office.", answered: "This question has its answer already, or its time is over.",
     warned: "Warning", warned_since: "Known since {time}", warned_yes: "Your yes says that you have read this.", warned_late: "This came after the first yes, so you are asked again.", new_warning: "A new warning has just come. Please read it, then answer again.",
+    until_now: "Until now", new_text: "New text", not_yet: "Nothing is kept under this name yet.", gone: "After your yes this text is gone.",
+    rest: "The rest is the same as in the new text.", read_first: "Read to the end, then you can say yes.", lines: "{n} empty lines", spaces: "{n} spaces",
     all: "All details", signed: "Said yes: {names}", waits: "Your yes is in. {n} more to come.", needed: "{n} people have to say yes.",
     not_yours: "Somebody else has to approve this.",
     stop: "Stop everything", stop_ask: "Stop all payments?",
@@ -294,10 +296,14 @@ function button(name, className, work) {
       const said = spoken(error);
       place.querySelector(".choose").before(element("p", said, { class: "bad", role: "alert" }));
     } finally {
-      all.forEach((one) => { one.disabled = false; });
+      all.forEach(wake);
     }
   } });
 }
+
+// A yes to a text rests until its end was on the screen.
+const unread = new WeakSet();
+const wake = (one) => { one.disabled = unread.has(one); };
 
 function enrolling(code) {
   screen = () => enrolling(code);
@@ -411,7 +417,8 @@ function list({ waiting, recent, now }) {
   // What moved under a thumb must not catch its tap.
   const fresh = [...view.querySelectorAll("button")];
   fresh.forEach((one) => { one.disabled = true; });
-  setTimeout(() => fresh.forEach((one) => { one.disabled = false; }), 700);
+  setTimeout(() => fresh.forEach(wake), 700);
+  document.querySelectorAll(".end").forEach(watch);
 }
 
 // The operator's sentence for what a guard has found. It stands above everything else.
@@ -428,6 +435,73 @@ function warningsOf({ warnings }, late) {
   ], { class: "warned", role: "alert" })];
 }
 
+// ---------------------------------------------------- what an agent wants to remember
+
+// Letters without a look of their own, and everything that nobody sees.
+const HIDDEN = /(?![\u200c\u200d])[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const code = (char) => `[U+${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`;
+const FOREIGN = /[\p{Script=Cyrillic}\p{Script=Greek}]/gu;
+
+// A text with its lines, and with what could mislead put in words: empty lines that push
+// the rest off the screen, and a letter that only looks like one of ours.
+function shown(value, most = 3) {
+  const gaps = new RegExp(`[^\\S\\n]{${most + 1},}`, "gu");
+  return value
+    .replace(/(?:[^\S\n]*\n){4,}/gu, (run) => `\n[${word("lines", { n: run.split("\n").length - 2 })}]\n`)
+    .replace(gaps, (run) => ` [${word("spaces", { n: [...run].length })}] `)
+    .replace(/[\p{L}\p{M}\p{N}]+/gu, (one) => (/\p{Script=Latin}/u.test(one) ? one.replace(FOREIGN, (char) => char + code(char)) : one))
+    .replace(HIDDEN, (char) => (char === "\n" ? char : code(char)));
+}
+
+const memoryOf = ({ action, parameters: { body } }) =>
+  (action === "channel.write" && body && Object.keys(body).sort().join() === "entry,text,was" && typeof body.entry === "string"
+    && [body.text, body.was].every((one) => one === null || typeof one === "string") ? body : null);
+
+// All of the new text. Of the old one, from the first word that differs to the last: what
+// is left out stands in the new text, word for word.
+function textsOf({ text: now, was }) {
+  const box = (...parts) => element("div", parts, { class: "text" });
+  const head = (name) => element("h2", word(name));
+  if (now === null) return [head("until_now"), box(element("del", shown(was))), element("p", word("gone"), { class: "note" })];
+  if (was === null) return [element("p", word("not_yet"), { class: "soft" }), head("new_text"), box(shown(now))];
+  const [old, fresh] = [was, now].map((one) => one.split(/(\s+)/u));
+  const most = Math.min(old.length, fresh.length);
+  let start = 0;
+  while (start < most && old[start] === fresh[start]) start += 1;
+  let end = 0;
+  while (end < most - start && old.at(-1 - end) === fresh.at(-1 - end)) end += 1;
+  const cut = (list) => [list.slice(0, start), list.slice(start, list.length - end), list.slice(list.length - end)];
+  const [before, gone, after] = cut(old);
+  const [from, come, to] = cut(fresh).map((part) => part.join(""));
+  const near = old.length > 160 ? 24 : old.length; // words and the gaps between them
+  const left = before.length > near || after.length > near;
+  return [
+    head("until_now"),
+    box(before.length > near ? "\u2026 " : "", shown(before.slice(-near).join("")), element("del", shown(gone.join(""), 1)),
+      shown(after.slice(0, near).join("")), after.length > near ? " \u2026" : ""),
+    ...(left ? [element("p", word("rest"), { class: "soft" })] : []),
+    head("new_text"), box(shown(from), element("ins", shown(come, 1)), shown(to)),
+  ];
+}
+
+const read = new Set();
+const ends = new WeakMap(); // the end of a text, and the action that it is in
+function watch(end) {
+  const place = end.closest("section");
+  const choose = place.querySelector(".choose");
+  // The buttons lie over the text. What is behind them was not on the screen.
+  const hidden = `0px 0px -${choose.offsetHeight}px 0px`;
+  new IntersectionObserver(([{ isIntersecting }], observer) => {
+    if (!isIntersecting) return;
+    observer.disconnect();
+    read.add(ends.get(end));
+    const yes = choose.querySelector(".yes");
+    unread.delete(yes);
+    yes.disabled = false;
+    choose.querySelector(".first")?.remove();
+  }, { rootMargin: hidden }).observe(end);
+}
+
 function asking(question, now) {
   const { presentation, action } = question;
   const labels = Object.fromEntries(presentation.signed.map(([name, label]) => [name, label]));
@@ -441,7 +515,7 @@ function asking(question, now) {
   const facts = [
     element("h2", word("signs")), pairs(signed),
     ...(said.length ? [element("h2", word("said")), pairs(said)] : []),
-    rows([[word("agent"), presentation.agent]]),
+    rows([[word("agent"), visible(action.subject_key_id)]]),
   ];
   const minutes = Math.max(1, Math.round((question.expires_at - now) / 60));
   const missing = question.needed - question.signed_by.length;
@@ -459,6 +533,14 @@ function asking(question, now) {
   };
   const late = presentation.warnings.length && question.again.includes("APPROVAL_FINDINGS_MISMATCH");
   const no = button(presentation.no, "no", decide("DENY"));
+  const yes = button(presentation.yes, "yes", decide("APPROVE"));
+  const memory = memoryOf(action);
+  const what = memory && canonical(action);
+  const first = memory && !question.yours && !read.has(what);
+  const end = element("div", null, first ? { class: "end" } : {});
+  ends.set(end, what);
+  if (first) unread.add(yes);
+  const details = element("details", [element("summary", word("all")), ...facts]);
   return element("section", [
     element("h1", presentation.ask),
     ...warningsOf(presentation, late),
@@ -466,13 +548,14 @@ function asking(question, now) {
     ...(question.signed_by.length ? [element("p", word("signed", { names: question.signed_by.join(", ") }), { class: "yes-said" })] : []),
     ...(question.yours ? [element("p", word("waits", { n: Math.max(1, missing) }), { class: "note" })]
       : presentation.note ? [element("p", presentation.note, { class: "note" })] : []),
-    // Without a short list everything is open.
-    ...(main.length ? [pairs(main), element("details", [element("summary", word("all")), ...facts])] : facts),
+    ...(memory ? [...textsOf(memory), end, details]
+      // Without a short list everything is open.
+      : main.length ? [pairs(main), details] : facts),
     element("p", [
       minutes < 120 ? word("left", { n: minutes }) : word("hours", { n: Math.floor(minutes / 60) }),
       ...(question.needed > 1 ? [". " + word("needed", { n: question.needed })] : []),
     ], { class: "soft" }),
-    element("div", question.yours ? [no] : [button(presentation.yes, "yes", decide("APPROVE")), no], { class: "choose" }),
+    element("div", question.yours ? [no] : [...(first ? [element("p", word("read_first"), { class: "soft first" })] : []), yes, no], { class: "choose" }),
   ], { "data-open": question.request_id });
 }
 

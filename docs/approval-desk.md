@@ -52,6 +52,26 @@ what gets signed, so the computer that asks cannot show the owner another one.
 - `end_warnings` in the company file says who may end one, at every firm. Without it, or
   without a rule for `guards.clear` in your own approval policy, nobody can.
 
+## What an agent wants to remember
+
+PrivateVault keeps an agent's memory, and some entries change only with a person's yes
+([its guide](https://github.com/LOLA0786/privatevault-agent-dna/blob/master/docs/MEMORY.md)).
+The page then shows both texts, made on the phone from what gets signed:
+
+- all of the new text, with what is new in it marked;
+- the old text, with what goes away struck out. Where it is long, the page leaves out what
+  stands in the new text word for word, and says so.
+- Yes works only after the end of the text was on the screen. No works at once.
+- Many empty lines or blanks are put in words (`[199 empty lines]`). So are characters that
+  nobody sees, and a Cyrillic or Greek letter inside a Latin word.
+
+These sentences are in English in all three languages. Your own, under `channel.write` in the
+wording, may use `{entry}` and `{agent}`. `channel.write` is also the name of a message from
+one agent to another; a held one is shown like any other action.
+
+The page cannot tell whether somebody has read what was on the screen, or whether a text is
+true.
+
 ## Set it up
 
 ```bash

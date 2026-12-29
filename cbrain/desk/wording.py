@@ -16,7 +16,7 @@ from typing import Any
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
-from cbrain.execution.approval import Question
+from cbrain.execution.approval import MEMORY_WRITE, Question
 
 LANGUAGES = ("hinglish", "hi", "en")
 PRESENTATION_SPEC = "cbrain-presentation/0.2"
@@ -26,6 +26,17 @@ _UNKNOWN = {
     "hi": ("यह काम करने दें: {capability}?", "हाँ, करने दो", "नहीं"),
     "en": ("Allow this: {capability}?", "Yes, allow it", "No"),
 }
+# What an agent wants to remember. The page shows the old and the new text by itself.
+_MEMORY = {
+    "add": ("Let {agent} remember this as {entry}?", "Yes, remember it", "No"),
+    "change": (
+        "Change what {agent} remembers as {entry}?",
+        "Yes, change it",
+        "No, keep the old text",
+    ),
+    "delete": ("Delete what {agent} remembers as {entry}?", "Yes, delete it", "No"),
+}
+_MEMORY_NOTE = "The agent acts on this from now on. Say yes only if it is right."
 _UNITS = {
     "hinglish": (("din", "din"), ("ghanta", "ghante"), ("minute", "minute")),
     "hi": (("दिन", "दिन"), ("घंटा", "घंटे"), ("मिनट", "मिनट")),
@@ -91,11 +102,15 @@ class Wording:
         entry = self._entry(capability)
         values = question.execution_action["parameters"]
         ask, yes, no = _UNKNOWN[language]
-        note = ""
+        note, known = "", {"capability": capability} | dict(values)
+        if (memory := memory_change(question.execution_action)) is not None:
+            ask, yes, no = _MEMORY[_kind_of(memory)]
+            note = _MEMORY_NOTE
+            known |= {"entry": memory["entry"], "agent": question.intent.agent_id}
         # A wording may be in English only.
         words = entry.get(language, entry.get("en"))
         if words is not None and all(
-            name in values for name, _ in _PLACE.findall(words["ask"])
+            name in known for name, _ in _PLACE.findall(words["ask"])
         ):
             ask, yes, no = words["ask"], words["yes"], words["no"]
             note = words.get("note", "")
@@ -124,7 +139,7 @@ class Wording:
         return {
             "spec": PRESENTATION_SPEC,
             "language": language,
-            "ask": fill(ask, {"capability": capability} | dict(values), language),
+            "ask": fill(ask, known, language),
             "yes": yes,
             "no": no,
             "note": note,
@@ -142,6 +157,24 @@ class Wording:
                 for name, text, value in rows(question.intent.evidence)
             ],
         }
+
+
+def memory_change(action: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`{"entry", "text", "was"}` of an action that changes an agent's memory. A message
+    to another agent has the same name and another body."""
+    body = action["parameters"].get("body")
+    if action["action"] != MEMORY_WRITE or not isinstance(body, dict):
+        return None
+    if set(body) != {"entry", "text", "was"} or not isinstance(body["entry"], str):
+        return None
+    texts = body["text"], body["was"]
+    return body if all(t is None or isinstance(t, str) for t in texts) else None
+
+
+def _kind_of(memory: Mapping[str, Any]) -> str:
+    if memory["text"] is None:
+        return "delete"
+    return "add" if memory["was"] is None else "change"
 
 
 def fill(words: str, values: Mapping[str, Any], language: str) -> str:
@@ -195,4 +228,4 @@ def rupees(value: Any, _language: str) -> str:
 
 _FORMS = {"duration": duration, "rupees": rupees}
 
-__all__ = ["LANGUAGES", "Wording", "visible"]
+__all__ = ["LANGUAGES", "Wording", "memory_change", "visible"]
