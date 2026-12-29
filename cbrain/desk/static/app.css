@@ -88,6 +88,12 @@ details + p { margin-top: .75rem; }
 .warned h2 { margin-top: 0; color: var(--halt); }
 .warned p { margin-top: .5rem; font-weight: 600; }
 .warned .soft { margin-top: .125rem; font-size: .9375rem; font-weight: 400; }
+/* What somebody else has written: a pasted slip, and nothing paints over its edge. */
+.text { margin-top: .5rem; padding: .75rem .875rem; border-left: 4px solid var(--rule); background: #f4f7fc; white-space: pre-wrap; unicode-bidi: plaintext; contain: paint; }
+.text del { background: #f8dfdb; color: var(--halt); }
+.text ins { background: #d8eee1; font-weight: 600; text-decoration: underline; text-decoration-color: var(--good); text-underline-offset: .2em; }
+.text + p, .text + div + details { margin-top: .75rem; }
+.choose .first { text-align: center; }
 .number { margin: 1.25rem 0; font-size: 2.5rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 dl { margin-top: .5rem; border-top: 1px solid var(--rule); }
 dl div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .4375rem 0; border-bottom: 1px solid var(--rule); }

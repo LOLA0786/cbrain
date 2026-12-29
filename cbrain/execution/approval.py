@@ -108,6 +108,10 @@ _ANSWERS = {"APPROVE": QuestionState.APPROVED, "DENY": QuestionState.REFUSED}
 # To end a guard's finding is approved like an action, and handed to PrivateVault by
 # cbrain.guards. No sidecar runs it.
 GUARDS_CLEAR = "guards.clear"
+# So is what an agent wants to remember (PrivateVault's ADR 0079). PrivateVault keeps
+# the text itself.
+MEMORY_WRITE = "channel.write"
+_NOT_FOR_THE_SIDECAR = {GUARDS_CLEAR, MEMORY_WRITE}
 _ENDED = {
     QuestionState.EXPIRED,
     QuestionState.DONE,
@@ -403,7 +407,7 @@ def run_approved(
     return [
         resume(runtime, approvals, question.intent.request_id)
         for question in approvals.questions(QuestionState.APPROVED)
-        if question.intent.capability != GUARDS_CLEAR
+        if question.intent.capability not in _NOT_FOR_THE_SIDECAR
     ]
 
 
@@ -459,6 +463,7 @@ def _people(signed: Sequence[Mapping[str, Any]]) -> list[str]:
 
 __all__ = [
     "GUARDS_CLEAR",
+    "MEMORY_WRITE",
     "ApprovalError",
     "Approvals",
     "NewWarning",

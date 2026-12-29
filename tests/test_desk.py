@@ -26,8 +26,13 @@ from cbrain.desk.notify import Notifier, post_to
 from cbrain.desk.people import STOP_SPEC, DeskError, People, number_of
 from cbrain.desk.rules import Rules
 from cbrain.desk.stop import Switch
-from cbrain.desk.wording import Wording, duration, fill, rupees, visible
-from cbrain.execution.approval import ApprovalError, QuestionState, SqliteApprovals
+from cbrain.desk.wording import Wording, duration, fill, memory_change, rupees, visible
+from cbrain.execution.approval import (
+    MEMORY_WRITE,
+    ApprovalError,
+    QuestionState,
+    SqliteApprovals,
+)
 from cbrain.payments.accounts import PaymentDataError
 from cbrain.payments.book import Stop
 
@@ -107,6 +112,16 @@ class Phone:
         return self.post("answer", {"draft": draft["draft"], "signature": signature})
 
 
+DISPATCH = {
+    "adapter": "cbrain",
+    "transport": "https",
+    "operation": "POST /v1/vendors/hold",
+    "destination": "accounts",
+    "wire_content_type": "application/json",
+    "serialization": "pv-json-parameters/0.1",
+}
+
+
 class Office:
     def __init__(self, folder: Path) -> None:
         self.now = datetime(2026, 12, 26, 9, 0, tzinfo=UTC).timestamp()
@@ -158,14 +173,7 @@ class Office:
                 "resource": "accounts",
                 "parameters": values,
             },
-            dispatch={
-                "adapter": "cbrain",
-                "transport": "https",
-                "operation": "POST /v1/vendors/hold",
-                "destination": "accounts",
-                "wire_content_type": "application/json",
-                "serialization": "pv-json-parameters/0.1",
-            },
+            dispatch=DISPATCH,
         )
         decision = PrivateVaultDecision(
             PrivateVaultVerdict.REQUIRE_APPROVAL,
@@ -707,6 +715,76 @@ def test_codes_are_put_in_words_but_never_in_what_is_signed(office):
     shown = wording.presentation(office.approvals.question("r-1"), "en")
     assert shown["said"] == [["sender", "sender", "x"]]
     assert ["vendor_id", "vendor_id", "V-17"] in shown["signed"]
+
+
+def remembering(office, body, **changes: Any) -> Any:
+    """The question about something that an agent wants to remember."""
+    arguments = {"channel": "store.memory", "body": body}
+    action = ActionIntent.capture(
+        request_id="m-1",
+        agent_id="planner",
+        framework="test",
+        tool_name=MEMORY_WRITE,
+        capability=MEMORY_WRITE,
+        arguments=arguments,
+    )
+    binding = DecisionBinding.capture(
+        action,
+        execution_action={
+            "subject_principal": "planner@company.example",
+            "subject_key_id": "planner",
+            "action": MEMORY_WRITE,
+            "resource": "store.memory/company/limits",
+            "parameters": arguments,
+        },
+        dispatch=DISPATCH,
+    )
+    office.approvals.put(action, binding, reason="a person has to approve")
+    return office.approvals.question("m-1")
+
+
+@pytest.mark.parametrize(
+    ("text", "was", "ask"),
+    [
+        ("50,000", None, "Let planner remember this as company/limits?"),
+        ("50,000", "40,000", "Change what planner remembers as company/limits?"),
+        (None, "40,000", "Delete what planner remembers as company/limits?"),
+    ],
+)
+def test_what_an_agent_wants_to_remember_is_asked_in_words(office, text, was, ask):
+    body = {"entry": "company/limits", "text": text, "was": was}
+    question = remembering(office, body)
+    shown = Wording({}).presentation(question, "hinglish")
+    assert shown["ask"] == ask and shown["note"].startswith("The agent acts on this")
+    assert dict((name, said) for name, _, said in shown["signed"]) == {
+        "body": json.dumps(body, sort_keys=True),
+        "channel": "store.memory",
+    }
+    words = {"ask": "{agent}: {entry}?", "yes": "Yes", "no": "No"}
+    own = Wording({MEMORY_WRITE: {"en": words}}).presentation(question, "en")
+    assert (own["ask"], own["yes"]) == ("planner: company/limits?", "Yes")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "hello",
+        {"entry": "a", "text": "b"},
+        {"entry": "a", "text": 7, "was": None},
+        {"entry": ["a"], "text": "b", "was": None},
+        {"entry": "a", "text": "b", "was": None, "also": "c"},
+    ],
+)
+def test_a_message_to_another_agent_is_not_shown_as_a_memory(office, body):
+    shown = Wording({}).presentation(remembering(office, body), "en")
+    assert shown["ask"] == "Allow this: channel.write?" and shown["note"] == ""
+
+
+def test_another_action_with_the_same_body_is_not_a_memory():
+    body = {"entry": "a", "text": "b", "was": None}
+    action = {"action": MEMORY_WRITE, "parameters": {"body": body}}
+    assert memory_change(action) == body
+    assert memory_change(action | {"action": "mail.send"}) is None
 
 
 def test_an_action_without_words_is_still_asked_for(office):
