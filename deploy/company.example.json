@@ -108,5 +108,15 @@
       "promoter"
     ]
   },
-  "mail_guard": "observe"
+  "mail_guard": "observe",
+  "memory": {
+    "channel": "store.memory",
+    "agents": [
+      "payment-rakshak"
+    ],
+    "approvals": 1,
+    "roles": [
+      "promoter"
+    ]
+  }
 }

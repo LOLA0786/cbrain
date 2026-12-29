@@ -1,0 +1,11 @@
+{
+  "organisation_id": "company.example",
+  "agent_id": "payment-rakshak",
+  "channel": "store.memory",
+  "privatevault": {
+    "address": "https://privatevault.company.example",
+    "key_environment_variable": "PV_API_KEY"
+  },
+  "approvals": "/var/lib/cbrain/approvals.db",
+  "question_minutes": 1440
+}

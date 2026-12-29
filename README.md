@@ -117,6 +117,13 @@ main
 - `cbrain-mail-guard` reads the vendors' mailbox and reports accounts that are not in
   the vendor book ([`docs/mail-guard.md`](docs/mail-guard.md)). It can only report
 
+### Memory
+
+- `cbrain-memory` gives an agent `recall`, `remember` and `forget` as MCP tools. PrivateVault
+  keeps the texts ([`docs/memory.md`](docs/memory.md))
+- Where a person has to agree, the phone shows the old and the new text, and it is written
+  after the signature
+
 ### Exact-Byte Dispatch Contract
 
 `PreparedDispatch` binds execution to:

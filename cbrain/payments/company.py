@@ -19,14 +19,17 @@ from typing import Any
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
-from cbrain.execution.approval import GUARDS_CLEAR
+from cbrain.execution.approval import GUARDS_CLEAR, MEMORY_WRITE
 from cbrain.execution.tls import PeerIdentityError, require_peer_identity
 from cbrain.guards.codes import mail_guard
+from cbrain.memory.writes import MEMORY_READ
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
 ACCOUNT, VENDOR, LIMIT = KINDS = ("accept_account", "accept_vendor", "raise_limit")
 RESTART = "payments.restart"  # and whether to go on after everything was stopped
-ANYWHERE = {RESTART: "restart", GUARDS_CLEAR: "end_warnings"}  # and in the file
+# For all firms at once, and what each is called in the file.
+_ONLY_WHO = {RESTART: "restart", GUARDS_CLEAR: "end_warnings"}
+ANYWHERE = _ONLY_WHO | {MEMORY_WRITE: "memory"}
 DESTINATION = "vendor-book"
 OPERATION, RESTART_OPERATION = "POST /v1/accounts", "POST /v1/restart"
 PARAMETERS = (
@@ -76,6 +79,7 @@ class Company:
     everywhere: Mapping[str, Step]  # for all firms: `ANYWHERE`
     book_pin: str
     mail_guard: str | None = None  # its mode, if there is one
+    memory: tuple[str, tuple[str, ...]] | None = None  # the channel, and whose
 
     @classmethod
     def read(cls, raw: object) -> Company:
@@ -84,7 +88,7 @@ class Company:
             "company",
             needed=("organisation_id", "agent_id", "firms", "people", "steps")
             + ("restart", "vendor_book_peer_identity"),
-            optional=("end_warnings", "mail_guard"),
+            optional=("end_warnings", "mail_guard", "memory"),
         )
         try:
             pin = require_peer_identity(value["vendor_book_peer_identity"])
@@ -124,19 +128,34 @@ class Company:
                 )
                 for firm in firms
             }
+        anywhere = {
+            action: _anywhere(value[name], name)
+            for action, name in _ONLY_WHO.items()
+            if name in value
+        }
+        memory = None
+        if "memory" in value:
+            kept = strict.object_of(
+                value["memory"],
+                "memory",
+                needed=("channel", "agents", "approvals", "roles"),
+                optional=("require",),
+            )
+            memory = (
+                strict.text(kept, "channel"),
+                tuple(sorted(strict.texts(kept, "agents"))),
+            )
+            anywhere[MEMORY_WRITE] = Step(0, 0, *_who(kept, "memory"))
         company = cls(
             organisation_id=strict.text(value, "organisation_id"),
             agent_id=strict.text(value, "agent_id"),
             firms=firms,
             roles=roles,
             names=names,
-            everywhere={
-                action: _anywhere(value[name], name)
-                for action, name in ANYWHERE.items()
-                if name in value
-            },
+            everywhere=anywhere,
             book_pin=pin,
             mail_guard=mail_guard,
+            memory=memory,
         )
         company._somebody_can()
         return company
@@ -151,7 +170,7 @@ class Company:
             for step in firm.steps
         ]
         restart = f"After a stop: {_wanted(self.everywhere[RESTART])}"
-        files = {
+        files: dict[str, Any] = {
             "approval-policy.json": self._approval_policy(),
             "operations.json": {
                 "spec": "pv-operations/0.1",
@@ -219,6 +238,18 @@ class Company:
                 ]
             },
         }
+        if self.memory:
+            channel, agents = self.memory
+            files["operations.json"]["operations"].append(_remembering(channel))
+            files["grants.json"] += [
+                {
+                    "agent_id": agent,
+                    "capability": name,
+                    "granted_by": "cbrain-payments company",
+                }
+                for agent in agents
+                for name in (MEMORY_WRITE, MEMORY_READ)
+            ]
         if self.mail_guard:
             covers = [name for name, _, _ in actions]
             files["guards.json"] = {
@@ -340,6 +371,38 @@ _RESTART_SCHEMA = {
     "required": ["stop"],
     "properties": {"stop": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
 }
+
+
+def _remembering(channel: str) -> dict[str, Any]:
+    """A write to the agents' memory that a person can sign. PrivateVault carries it out
+    itself, and looks at what is in it."""
+    text = {"type": ["string", "null"]}
+    return {
+        "operation_id": MEMORY_WRITE,
+        "capability": MEMORY_WRITE,
+        "transport": "https",
+        "destination": "privatevault",
+        "operation": "POST /v1/decide",
+        "parameters_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["channel", "body"],
+            "properties": {
+                "channel": {"type": "string", "const": channel},
+                "body": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["entry", "text", "was"],
+                    "properties": {
+                        "entry": {"type": "string"},
+                        "text": text,
+                        "was": text,
+                    },
+                },
+            },
+        },
+        "moves": False,
+    }
 
 
 def _anywhere(raw: object, name: str) -> Step:

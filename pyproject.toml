@@ -21,6 +21,7 @@ cbrain-payments = "cbrain.payments.cli:main"
 cbrain-vendor-book = "cbrain.payments.book_cli:main"
 cbrain-guards = "cbrain.guards.cli:main"
 cbrain-mail-guard = "cbrain.guards.mail_cli:main"
+cbrain-memory = "cbrain.memory.cli:main"
 cbrain-computer-worker = "cbrain.computer_use.cli:main"
 
 [project.optional-dependencies]

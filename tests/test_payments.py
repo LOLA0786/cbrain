@@ -441,7 +441,7 @@ COMPANY = json.loads((ROOT / "deploy/company.example.json").read_text("utf-8"))
 
 
 def test_one_file_makes_the_rules_of_privatevault(tmp_path):
-    company = Company.read(COMPANY)
+    company = Company.read({k: v for k, v in COMPANY.items() if k != "memory"})
     files = company.files()
     names = [entry["capability"] for entry in files["grants.json"]]
     assert len(names) == len(set(names)) == 3 * (3 + 2) + 1
@@ -475,6 +475,28 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     assert "guards.clear" not in [rule["capability"] for rule in rules]
 
 
+def test_who_signs_for_what_an_agent_remembers():
+    without = Company.read({k: v for k, v in COMPANY.items() if k != "memory"}).files()
+    files = Company.read(COMPANY).files()
+    assert files["policy.json"] == without["policy.json"]
+    assert files["routes.json"] == without["routes.json"]  # no sidecar carries it
+    grants = [one for one in files["grants.json"] if one not in without["grants.json"]]
+    assert {(one["agent_id"], one["capability"]) for one in grants} == {
+        ("payment-rakshak", "channel.write"),
+        ("payment-rakshak", "channel.read"),
+    }
+    (rule,) = [
+        one
+        for one in files["approval-policy.json"]["rules"]
+        if one["capability"] == "channel.write"
+    ]
+    assert (rule["min_approvals"], rule["roles"]) == (1, ["*/promoter"])
+    operation = files["operations.json"]["operations"][-1]
+    schema = operation["parameters_schema"]
+    assert (operation["capability"], operation["moves"]) == ("channel.write", False)
+    assert schema["properties"]["channel"]["const"] == "store.memory"
+
+
 def test_a_step_can_want_two_of_a_kind():
     raw = json.loads(json.dumps(COMPANY))
     raw["steps"][2]["require"] = {"promoter": 2}
@@ -488,7 +510,10 @@ def test_a_step_can_want_two_of_a_kind():
 @pytest.mark.parametrize(
     ("change", "complaint"),
     [
-        (lambda c: c["people"].pop("owner@company.example"), "only 1 of your people"),
+        (
+            lambda c: (c["people"].pop("owner@company.example"), c.pop("memory")),
+            "only 1 of your people",
+        ),
         (lambda c: c["people"].pop("cfo@company.example"), "only 1 of your people"),
         (lambda c: c["steps"].reverse(), "each step goes higher"),
         (lambda c: c["steps"][0].update(up_to_rupees=0.5), "whole number"),
@@ -519,6 +544,10 @@ def test_a_step_can_want_two_of_a_kind():
             "'guards.clear': no listed approver",
         ),
         (lambda c: c.update(end_warnings=["cfo"]), "end_warnings"),
+        (lambda c: c["memory"].update(roles=["accounts-head"]), "'channel.write': no"),
+        (lambda c: c["memory"].update(approvals=2), "only 1 of your people"),
+        (lambda c: c["memory"].update(agents=[]), "agents"),
+        (lambda c: c["memory"].pop("channel"), "channel"),
         # A stop is for all firms. A CFO of one of them does not end it.
         (
             lambda c: c["people"]["cfo@company.example"].update(
