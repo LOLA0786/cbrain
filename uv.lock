@@ -2862,6 +2862,7 @@ requires-dist = [
     { name = "langgraph", marker = "extra == 'examples'", specifier = ">=1.0,<2" },
     { name = "mcp", specifier = ">=2.2,<3" },
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=2.2,<3" },
+    { name = "mcp", marker = "extra == 'memory'", specifier = ">=2.2,<3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
     { name = "opentelemetry-api", marker = "extra == 'integrations'", specifier = ">=1.30" },
     { name = "opentelemetry-sdk", marker = "extra == 'integrations'", specifier = ">=1.30" },
@@ -2888,7 +2889,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
     { name = "wasmtime", marker = "extra == 'dev'", specifier = "==51.0.0" },
 ]
-provides-extras = ["pilot", "dev", "kms-aws", "postgres", "integrations", "examples", "live"]
+provides-extras = ["pilot", "dev", "kms-aws", "postgres", "integrations", "examples", "live", "memory"]
 
 [package.metadata.requires-dev]
 dev = [
