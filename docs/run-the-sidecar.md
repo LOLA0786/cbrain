@@ -23,9 +23,45 @@ unknown, missing or does not fit the others ends the program with exit code 2.
 | `used_permits` | SQLite file of the permits that are used up. It must survive a restart |
 | `target_ca` | The authority of the targets. Without it, the system's |
 | `targets` | Where it may go, with which operations, and the environment variable that holds the credential |
+| `receiver` | Only for bills, see below |
 
 SIGTERM takes no new request and finishes those that run. New certificates, keys and
 credentials need a restart.
+
+## Bills
+
+When an agent pays bills ([bills.md](bills.md)), the sidecar is also the receiver that
+PrivateVault's ADR 0082 asks for. It lets each bill through once over all its targets, also
+when PrivateVault was started from an old backup, and it signs what became of a permit.
+
+```json
+"receiver": {"ledger": "/var/lib/cbrain/receiver.db", "key_id": "sidecar-1", "key": "/run/keys/receipts.key"}
+```
+
+and at the target that pays, `"pays_bills": ["POST /v1/transfers"]`. The key is one more seed
+file, of its own: it must not be in the trust bundle. `--check` prints its public half. That
+goes into PrivateVault's `PV_BILL_BOOK_FILE`, under the `audience` of each target that pays:
+
+```json
+"receivers": {"bank": {"sidecar-1": "<the printed key>"}}
+```
+
+| The target answers | The bill |
+| --- | --- |
+| 2xx | was paid, and stays taken |
+| 400, 401, 403, 404, 405, 415, 422 | was not paid. The sidecar signs that, and it can be paid again |
+| 202, everything else, or nothing | stays taken: nobody knows |
+
+PrivateVault's operator brings the signed words home, every few minutes. The client
+certificate has to be on the sidecar's list:
+
+```bash
+pv bills ask --db pv.db --receiver bank --url https://sidecar:8443 \
+    --book-file bill-book.json --ca ca.pem --cert client.pem --key client.key
+```
+
+After the ledger was started from a backup, set `"restored_at": "2026-12-30T10:00:00Z"` in
+`receiver` first. It has forgotten what it let through since, and would sign that it never did.
 
 ## What PrivateVault needs
 
@@ -51,7 +87,9 @@ kill in the middle.
 
 - The network is not part of it. That the agent cannot reach the target past the
   sidecar is the deployment's work; see `docs/sidecar-isolation.md`.
-- One sidecar per `used_permits` file. Several at once are not supported here.
+- One sidecar per `used_permits` file, and per `ledger`. Several at once are not supported
+  here.
+- When nobody knows whether a bill was paid, nothing here lets a person say so yet.
 - No real accounting, payment or bank system was connected.
 - If the gateway gives up before the target has answered, the result is
   `INDETERMINATE`. Give `HTTPSidecarRPC` a longer timeout than

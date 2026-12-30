@@ -32,6 +32,7 @@ from cbrain.adapters.privatevault_execution import (
 from cbrain.consumption import SqliteAuthorizationConsumptionStore
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
+from cbrain.execution.receiver import PayingTarget, SidecarReceiver
 from cbrain.execution.sidecar import (
     EnvironmentCredentialBinding,
     EnvironmentCredentialProvider,
@@ -60,7 +61,7 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
             "used_permits",
             "targets",
         ),
-        optional=("target_ca", "target_timeout_seconds"),
+        optional=("target_ca", "target_timeout_seconds", "receiver"),
     )
     listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
     tls = strict.object_of(
@@ -71,7 +72,12 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
     import_module("agent_dna.authority_v01").validate_trust_bundle(trust)
     witness = _signer(config["witness"], "witness", "dispatch_witness_signer", trust)
     closure = _signer(config["closure"], "closure", "closure_signer", trust)
-    routes, credentials = _targets(config["targets"])
+    routes, credentials, paying = _targets(config["targets"])
+    receiver = None
+    if "receiver" in config:
+        receiver = _receiver(config["receiver"], trust, paying)
+    elif any(target.pays_bills for target in paying):
+        raise ConfigurationError("a target with pays_bills needs receiver")
     timeout = config.get("target_timeout_seconds", 10)
     if type(timeout) not in (int, float) or not 0 < timeout <= 300:
         raise ConfigurationError("target_timeout_seconds must be from 0 to 300")
@@ -109,6 +115,7 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
         ),
         clock=_now,
         pinned_trust_bundle=trust,
+        receiver=receiver,
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(strict.path(tls, "certificate"), strict.path(tls, "key"))
@@ -155,19 +162,55 @@ def _signer(raw: object, name: str, usage: str, trust: Mapping[str, Any]) -> _Si
     return signer
 
 
+def _receiver(
+    raw: object, trust: Mapping[str, Any], targets: Sequence[PayingTarget]
+) -> SidecarReceiver:
+    value = strict.object_of(
+        raw, "receiver", needed=("ledger", "key_id", "key"), optional=("restored_at",)
+    )
+    restored_at = None
+    if "restored_at" in value:
+        try:
+            restored_at = datetime.fromisoformat(strict.text(value, "restored_at"))
+        except ValueError as exc:
+            raise ConfigurationError("restored_at is like 2026-12-30T10:00Z") from exc
+        if restored_at.tzinfo is None:
+            raise ConfigurationError("restored_at needs its zone, such as Z")
+    try:
+        return SidecarReceiver(
+            ledger=strict.path(value, "ledger"),
+            key=_receipt_key(value),
+            key_id=strict.text(value, "key_id"),
+            trust_bundle=trust,
+            targets=targets,
+            restored_at=restored_at,
+        )
+    except ValueError as exc:
+        raise ConfigurationError(f"receiver: {exc}") from exc
+
+
+def _receipt_key(receiver: Mapping[str, Any]) -> Any:
+    custody = import_module("agent_dna.key_custody")
+    return custody.signer_from_seed_file(strict.text(receiver, "key"))
+
+
 def _targets(
     raw: object,
-) -> tuple[dict[str, HTTPSRoute], dict[str, EnvironmentCredentialBinding]]:
+) -> tuple[
+    dict[str, HTTPSRoute], dict[str, EnvironmentCredentialBinding], list[PayingTarget]
+]:
     if not isinstance(raw, list) or not raw:
         raise ConfigurationError("targets must be a list with at least one target")
     routes: dict[str, HTTPSRoute] = {}
     credentials: dict[str, EnvironmentCredentialBinding] = {}
+    paying: list[PayingTarget] = []
     for index, item in enumerate(raw):
         where = f"targets[{index}]"
         target = strict.object_of(
             item,
             where,
             needed=("destination", "host", "port", "operations", "credential"),
+            optional=("pays_bills",),
         )
         credential = strict.object_of(
             target["credential"],
@@ -197,7 +240,13 @@ def _targets(
         if not os.environ.get(binding.environment_variable):
             raise ConfigurationError(f"{binding.environment_variable} is not set")
         routes[route.destination] = route
-    return routes, credentials
+        pays = strict.texts(target, "pays_bills") if "pays_bills" in target else set()
+        if not pays <= route.operations:
+            raise ConfigurationError(f"{where}: pays_bills has another operation")
+        paying.append(
+            PayingTarget(route.credential_audience, route.destination, frozenset(pays))
+        )
+    return routes, credentials, paying
 
 
 def _now() -> str:
@@ -212,9 +261,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        sidecar = load(strict.json_file(args.config))
+        raw = strict.json_file(args.config)
+        sidecar = load(raw)
         if args.check:
             print("cbrain-sidecar: the configuration is good")
+            if "receiver" in raw:
+                encode = import_module("agent_dna.authority_v01").encode_public_key
+                key = encode(_receipt_key(raw["receiver"]))
+                print(f"receipt key {raw['receiver']['key_id']}: {key}")
             return 0
         server = sidecar()
     except (OSError, ValueError, RuntimeError, ImportError) as exc:

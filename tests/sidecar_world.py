@@ -143,6 +143,7 @@ class Accounts(ThreadingHTTPServer):
         self.held: list[dict[str, Any]] = []
         self.refused = 0
         self.delay = 0.0
+        self.status = 200  # 0: it takes the request, and hangs up
         world = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -154,8 +155,11 @@ class Accounts(ThreadingHTTPServer):
                     time.sleep(world.delay)
                 else:
                     world.refused += 1
+                if known and not world.status:
+                    self.close_connection = True
+                    return
                 answer = b'{"held":true}' if known else b"{}"
-                self.send_response(200 if known else 401)
+                self.send_response(world.status if known else 401)
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
                 self.wfile.write(answer)

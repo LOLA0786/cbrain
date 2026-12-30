@@ -10,6 +10,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from agent_dna.authority_v01 import encode_public_key
+from agent_dna.cli import main as privatevault
+from nacl.signing import SigningKey
 from payments_world import ASK_BILLS, KNOWN, PaymentsWorld
 from sidecar_world import TOKEN, Accounts, process
 
@@ -89,6 +92,9 @@ class BillsWorld(PaymentsWorld):
         }
         (rules / "routes.json").write_text(json.dumps(routes), encoding="utf-8")
         (folder / "ask-bills-token").write_text(ASK_BILLS)
+        receipts = SigningKey.generate()
+        (folder / "receipts.key").write_bytes(bytes(receipts))
+        key = {"sidecar-1": encode_public_key(receipts)}
         self.write(
             "bill-book.json",
             {
@@ -100,6 +106,7 @@ class BillsWorld(PaymentsWorld):
                     "ca_file": self.certificates.path("ca.pem"),
                     "timeout_seconds": 10,
                 },
+                "receivers": {"bank": key, "vendor-book": key},
             },
         )
         environment = dict(self.settings.environment)
@@ -112,12 +119,19 @@ class BillsWorld(PaymentsWorld):
                 "host": "localhost",
                 "port": self.bank.server_address[1],
                 "operations": ["POST /v1/transfers"],
+                "pays_bills": ["POST /v1/transfers"],
                 "credential": {
                     "audience": "bank",
                     "environment_variable": "BANK_TOKEN",
                 },
             }
         )
+
+        self.config["receiver"] = {
+            "ledger": str(folder / "receiver.db"),
+            "key_id": "sidecar-1",
+            "key": str(folder / "receipts.key"),
+        }
 
     @property
     def agent(self) -> str:
@@ -146,11 +160,13 @@ class BillsWorld(PaymentsWorld):
     def forget(self) -> None:
         """No bill, no attempt, no question, nothing paid."""
         self.bank.held.clear()
+        self.bank.status = 200
         for file, tables in (
             ("approvals.db", ("approval_questions",)),
             ("book.db", ("two_bills", "bills", "stops")),
             ("privatevault.db", ("bill_attempts",)),
             ("desk/desk.db", ("signatures", "stops")),
+            ("receiver.db", ("receiver_transactions",)),
         ):
             with sqlite3.connect(self.folder / file) as db:
                 for table in tables:
@@ -163,10 +179,37 @@ class BillsWorld(PaymentsWorld):
         path.write_text("\n".join([",".join(COLUMNS), *rows, ""]), encoding="utf-8")
         return self.command("bills", str(path), *more)
 
+    def ask_the_sidecar(self, receiver: str = "bank", *more: str) -> int:
+        """What PrivateVault's operator runs every few minutes."""
+        tls = self.certificates
+        return privatevault(
+            [
+                *("bills", "ask", "--db", str(self.folder / "privatevault.db")),
+                *("--receiver", receiver),
+                *("--url", f"https://localhost:{self.ports['sidecar']}"),
+                *("--book-file", str(self.folder / "bill-book.json")),
+                *("--ca", tls.path("ca.pem")),
+                *("--cert", tls.path(f"{self.agent}.pem")),
+                *("--key", tls.path(f"{self.agent}.key")),
+                *more,
+            ]
+        )
+
     def gateway(self) -> gateway_file.Gateway:
         return gateway_file.load(
             json.loads((self.folder / "gateway.json").read_text("utf-8"))
         )
+
+    @staticmethod
+    def arguments(
+        bill: str, paise: int = 45_000_00, to: Account = GUPTA
+    ) -> dict[str, Any]:
+        return {
+            "bill": bill,
+            "account": to.number,
+            "ifsc": to.ifsc,
+            "paise": paise,
+        }
 
     def pay(
         self, bill: str, paise: int = 45_000_00, to: Account = GUPTA
@@ -177,12 +220,7 @@ class BillsWorld(PaymentsWorld):
         intent = gateway.intent(
             PAY,
             f"pay-{self.paid}",
-            arguments={
-                "bill": bill,
-                "account": to.number,
-                "ifsc": to.ifsc,
-                "paise": paise,
-            },
+            arguments=self.arguments(bill, paise, to),
         )
         return gateway.runtime.execute(intent, lambda _: None)
 
