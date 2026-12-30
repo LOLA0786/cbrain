@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from cbrain.adapters.privatevault_execution import ExecutionAuthorizationBinding
 from cbrain.dispatch import PreparedDispatch
 from cbrain.execution.gateway import ClosureWriter
+from cbrain.execution.receiver import Admission, ReceiverRefused, SidecarReceiver
 from cbrain.execution.tls import (
     PeerIdentityError,
     peer_identity_from_der_certificate,
@@ -43,6 +44,9 @@ from cbrain.execution.transport import (
 
 SIDECAR_REQUEST_SCHEMA = "cbrain-dispatch-sidecar/request-v1"
 SIDECAR_RESPONSE_SCHEMA = "cbrain-dispatch-sidecar/response-v1"
+# Where PrivateVault asks what became of a permit, and the header that has the permit.
+OUTCOME_PATH = "/.well-known/privatevault/permit-outcome"
+PERMIT_HEADER = "X-PV-Execution-Authorization"
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 WitnessSigner = Callable[..., Mapping[str, Any]]
@@ -190,6 +194,7 @@ class SidecarDispatchService:
         closure_writer: ClosureWriter,
         clock: Callable[[], str],
         pinned_trust_bundle: Mapping[str, Any],
+        receiver: SidecarReceiver | None = None,
     ) -> None:
         if not identity.independent:
             raise SidecarError("sidecar witness identity must be independent")
@@ -205,14 +210,17 @@ class SidecarDispatchService:
         self._clock = clock
         self._pinned_trust_bundle = dict(pinned_trust_bundle)
         self._pinned_trust_digest = _trust_bundle_digest(self._pinned_trust_bundle)
+        self.receiver = receiver
 
     def handle(
         self,
         payload: Mapping[str, Any],
         *,
         presenter: str | None = None,
+        certificate: bytes | None = None,
     ) -> Mapping[str, Any]:
-        """`presenter` is the TLS key that brought this request, as observed."""
+        """`presenter` is the TLS key that brought this request, as observed, and
+        `certificate` what it is in."""
         request_id = _possible_request_id(payload)
         try:
             envelope = _decode_request(payload)
@@ -226,7 +234,7 @@ class SidecarDispatchService:
             }
 
         try:
-            result = self._dispatch(envelope, presenter)
+            result = self._dispatch(envelope, presenter, certificate)
         except _SidecarDispatchFailure as exc:
             return {
                 "schema": SIDECAR_RESPONSE_SCHEMA,
@@ -252,11 +260,15 @@ class SidecarDispatchService:
             }
 
     def _dispatch(
-        self, envelope: _SidecarEnvelope, presenter: str | None
+        self,
+        envelope: _SidecarEnvelope,
+        presenter: str | None,
+        certificate: bytes | None,
     ) -> DispatchResult:
         prepared = envelope.binding.prepared_dispatch
         dispatch = prepared.dispatch
         channel: TargetChannel | None = None
+        admission: Admission | None = None
         send_started = False
 
         try:
@@ -304,6 +316,17 @@ class SidecarDispatchService:
                     binding=envelope.binding,
                     claimed_at=sidecar_observed_at,
                 )
+                if self.receiver is not None:
+                    admission = self.receiver.admit(
+                        envelope.authorization,
+                        wire_bytes=prepared.wire_bytes,
+                        content_type=wire_content_type,
+                        certificate=certificate,
+                    )
+            except ReceiverRefused as exc:
+                raise _SidecarDispatchFailure(
+                    f"receiver_refused:{exc}", execution_possible=False
+                ) from exc
             except Exception as exc:
                 raise _SidecarDispatchFailure(
                     f"pre_dispatch_refused:{type(exc).__name__}",
@@ -311,12 +334,18 @@ class SidecarDispatchService:
                 ) from exc
 
             send_started = True
-            response = channel.send_exact(
-                wire_bytes=prepared.wire_bytes,
-                wire_content_type=wire_content_type,
-                wire_content_encoding=wire_content_encoding,
-                credential=credential,
-            )
+            answered: int | None = None
+            try:
+                response = channel.send_exact(
+                    wire_bytes=prepared.wire_bytes,
+                    wire_content_type=wire_content_type,
+                    wire_content_encoding=wire_content_encoding,
+                    credential=credential,
+                )
+                answered = int(response.response_status)
+            finally:
+                if admission is not None:
+                    admission.ended(answered)
 
             if not isinstance(response.response_bytes, bytes):
                 raise SidecarProtocolError("target response bytes are invalid")
@@ -691,6 +720,9 @@ def bind_sidecar_server(
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if self.path == OUTCOME_PATH and service.receiver is not None:
+                self._answer(*service.receiver.outcome(self.headers.get(PERMIT_HEADER)))
+                return
             if self.path != "/v1/dispatch":
                 self.send_error(404)
                 return
@@ -706,13 +738,18 @@ def bind_sidecar_server(
                 body = self.rfile.read(length)
                 payload = _required_mapping(json.loads(body), "sidecar request")
                 response = service.handle(
-                    payload, presenter=_presenter_digest(self.connection)
+                    payload,
+                    presenter=_presenter_digest(self.connection),
+                    certificate=self.connection.getpeercert(binary_form=True),
                 )
-                encoded = _canonical_json(response)
             except Exception:
                 self.send_error(400)
                 return
-            self.send_response(200)
+            self._answer(200, response)
+
+        def _answer(self, status: int, answer: Mapping[str, Any]) -> None:
+            encoded = _canonical_json(answer)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(encoded)))
             self.end_headers()

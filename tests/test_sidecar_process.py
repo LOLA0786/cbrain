@@ -18,6 +18,7 @@ from sidecar_world import ARGUMENTS, ORG, TOKEN, World, signer
 from cbrain import ExecutionStatus
 from cbrain.deploy.sidecar import main
 from cbrain.execution.approval import QuestionState, resume
+from cbrain.execution.sidecar import OUTCOME_PATH
 
 
 @pytest.fixture(scope="module")
@@ -143,6 +144,15 @@ def test_who_is_not_on_the_list_gets_nothing(world, held):
         assert direct.getresponse().status == 401
         direct.close()
     assert held == []
+
+
+def test_without_a_receiver_nobody_can_ask_about_a_permit(world):
+    port, tls = world.ports["sidecar"], world.certificates.client()
+    with world.sidecar():
+        line = http.client.HTTPSConnection("localhost", port, timeout=10, context=tls)
+        line.request("POST", OUTCOME_PATH)
+        assert line.getresponse().status == 404
+        line.close()
 
 
 def test_a_sidecar_that_is_told_to_stop_finishes_what_it_began(world, held):

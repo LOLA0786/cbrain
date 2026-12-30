@@ -95,6 +95,9 @@ anybody has asked costs no question.
           "token_file": "/run/secrets/ask-bills-token", "ca_file": "/etc/pv/book-ca.pem"}}
 ```
 
+6. The sidecar needs [its part about bills](run-the-sidecar.md#bills). Without it a bill whose
+   payment failed stays taken for good.
+
 From then on every permit of that PrivateVault names its bill, or that it has none. The
 gateway here does that by itself.
 
@@ -103,9 +106,8 @@ be paid.
 
 ## Limits
 
-- **`cbrain-sidecar` does not say what became of a permit.** PrivateVault frees a bill only
-  with the signed word of its own receiver. Behind this sidecar, a bill whose payment failed
-  stays taken, and nothing here frees it.
+- When the bank gave no clear answer, the bill stays taken, and nothing here lets a person
+  say that it was not paid.
 - A payment file for net banking does not take its bills yet. The same bill could be paid by
   a file and by an API.
 - The book does not look whether the owner knows the account of a bill. The office is told,
