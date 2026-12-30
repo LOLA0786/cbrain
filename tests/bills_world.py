@@ -5,6 +5,7 @@ asks the bill book, and the bank is a stand-in that counts. Never imported by cb
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any
 from agent_dna.authority_v01 import encode_public_key
 from agent_dna.cli import main as privatevault
 from nacl.signing import SigningKey
-from payments_world import ASK_BILLS, KNOWN, PaymentsWorld
+from payments_world import ASK_BILLS, KNOWN, PaymentsWorld, example, payment_file
 from sidecar_world import TOKEN, Accounts, process
 
 from cbrain.contracts import GovernedExecution
@@ -42,6 +43,8 @@ def row(
 
 
 class BillsWorld(PaymentsWorld):
+    company_more = {"files_pay_bills": True}
+
     def __init__(self, folder: Path, **more: Any) -> None:
         super().__init__(folder, **more)
         self.bank = Accounts(self.certificates.server("accounts"))
@@ -78,6 +81,17 @@ class BillsWorld(PaymentsWorld):
                 "bill": "bill",
             },
         )
+        # For one firm PrivateVault holds every bill that goes by file.
+        self._add(
+            rules / "policy.json",
+            "policies",
+            {
+                "id": "ask-by-file",
+                "capability": "payments.by_file.exports",
+                "outcome": "require_approval",
+                "reason": "test",
+            },
+        )
         self._add(
             rules / "grants.json",
             None,
@@ -100,8 +114,7 @@ class BillsWorld(PaymentsWorld):
             {
                 "spec": "pv-bill-book/0.1",
                 "asks": {
-                    "url": f"https://localhost:{self.ports['book']}"
-                    "/v1/firms/steel/bills",
+                    "url": f"https://localhost:{self.ports['book']}/v1/bills",
                     "token_file": str(folder / "ask-bills-token"),
                     "ca_file": self.certificates.path("ca.pem"),
                     "timeout_seconds": 10,
@@ -127,6 +140,15 @@ class BillsWorld(PaymentsWorld):
             }
         )
 
+        self.config["targets"][0] |= {
+            "pays_bills": ["POST /v1/by-file"],
+            "not_paid": "POST /v1/not-paid",
+        }
+        # The bank's remarks have the bill.
+        layouts = example("bank-layouts.example.json")
+        fields = layouts["example-no-real-bank"]["fields"]
+        fields["bill"] = fields.pop("reference")
+        self.write("layouts.json", layouts)
         self.config["receiver"] = {
             "ledger": str(folder / "receiver.db"),
             "key_id": "sidecar-1",
@@ -163,7 +185,7 @@ class BillsWorld(PaymentsWorld):
         self.bank.status = 200
         for file, tables in (
             ("approvals.db", ("approval_questions",)),
-            ("book.db", ("two_bills", "bills", "stops")),
+            ("book.db", ("by_file", "two_bills", "bills", "stops", "passed")),
             ("privatevault.db", ("bill_attempts",)),
             ("desk/desk.db", ("signatures", "stops")),
             ("receiver.db", ("receiver_transactions",)),
@@ -172,6 +194,19 @@ class BillsWorld(PaymentsWorld):
                 for table in tables:
                     db.execute(f"DELETE FROM {table}")
         self.desk_here.switch.tell()
+        shutil.rmtree(self.ready)
+        self.ready.mkdir()
+
+    def file(self, *payments: tuple[str, str], name: str = "today.csv") -> Path:
+        """A file for net banking: each bill to Gupta Traders, with its amount."""
+        path = self.folder / name
+        path.write_text(
+            payment_file(
+                *(("Gupta Traders", GUPTA, amount, bill) for bill, amount in payments)
+            ),
+            encoding="utf-8",
+        )
+        return path
 
     def bills(self, *rows: str, more: tuple[str, ...] = ()) -> int:
         """The office writes these down."""

@@ -102,7 +102,8 @@ main
 - `cbrain-payments` compares a net banking file, or the vendors in Tally, with
   the accounts that the owner knows ([`docs/payment-check.md`](docs/payment-check.md))
 - `cbrain-payments bills` tells the bill book what the firm owes, and asks on the phone when
-  one invoice is there twice ([`docs/bills.md`](docs/bills.md))
+  one invoice is there twice. A file for net banking and a payment by an API cannot both pay
+  one bill ([`docs/bills.md`](docs/bills.md))
 - Each bank's layout is written down. An unknown one is refused, not guessed
 - A new account needs a signature on the phone: whose, and how many, depends on
   the firm and the amount, and PrivateVault enforces it

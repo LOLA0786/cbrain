@@ -24,18 +24,27 @@ from cbrain.execution.tls import PeerIdentityError, require_peer_identity
 from cbrain.guards.codes import mail_guard
 from cbrain.memory.writes import MEMORY_READ
 from cbrain.payments.bills import SIGNED
+from cbrain.payments.by_file import NOT_PAID as SIGNED_NOT_PAID
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
 ACCOUNT, VENDOR, LIMIT = ("accept_account", "accept_vendor", "raise_limit")
-TWO_BILLS = "two_bills"  # and whether bills that look the same are two
-KINDS = (ACCOUNT, VENDOR, LIMIT, TWO_BILLS)
+TWO_BILLS = "two_bills"  # whether bills that look the same are two
+NOT_PAID = "not_paid"  # and whether it is certain that something was not paid
+KINDS = (ACCOUNT, VENDOR, LIMIT, TWO_BILLS, NOT_PAID)
+BY_FILE = "by_file"  # nobody is asked: a bill goes by a file for net banking
 RESTART = "payments.restart"  # and whether to go on after everything was stopped
 # For all firms at once, and what each is called in the file.
 _ONLY_WHO = {RESTART: "restart", GUARDS_CLEAR: "end_warnings"}
 ANYWHERE = _ONLY_WHO | {MEMORY_WRITE: "memory"}
 DESTINATION = "vendor-book"
 OPERATION, RESTART_OPERATION = "POST /v1/accounts", "POST /v1/restart"
-TWO_BILLS_OPERATION = "POST /v1/two-bills"
+# About bills, and not about an account: where it goes, and what is signed.
+ABOUT_BILLS = {
+    TWO_BILLS: ("POST /v1/two-bills", ("firm", *SIGNED)),
+    NOT_PAID: ("POST /v1/not-paid", ("firm", *SIGNED_NOT_PAID)),
+}
+BY_FILE_OPERATION = "POST /v1/by-file"
+BY_FILE_PARAMETERS = ("firm", "bill", "ifsc", "account", "paise")
 PARAMETERS = (
     "firm",
     "vendor_id",
@@ -84,6 +93,7 @@ class Company:
     book_pin: str
     mail_guard: str | None = None  # its mode, if there is one
     memory: tuple[str, tuple[str, ...]] | None = None  # the channel, and whose
+    files_pay_bills: bool = False
 
     @classmethod
     def read(cls, raw: object) -> Company:
@@ -92,8 +102,10 @@ class Company:
             "company",
             needed=("organisation_id", "agent_id", "firms", "people", "steps")
             + ("restart", "vendor_book_peer_identity"),
-            optional=("end_warnings", "mail_guard", "memory"),
+            optional=("end_warnings", "mail_guard", "memory", "files_pay_bills"),
         )
+        if type(value.get("files_pay_bills", False)) is not bool:
+            raise ConfigurationError("files_pay_bills must be true or false")
         try:
             pin = require_peer_identity(value["vendor_book_peer_identity"])
         except PeerIdentityError as exc:
@@ -160,6 +172,7 @@ class Company:
             book_pin=pin,
             mail_guard=mail_guard,
             memory=memory,
+            files_pay_bills=value.get("files_pay_bills", False),
         )
         company._somebody_can()
         return company
@@ -173,11 +186,19 @@ class Company:
             for firm in self.firms.values()
             for step in firm.steps
         ]
-        # Each is about an account, but for the last kind.
         actions = [
-            (n, firm, step) for n, kind, firm, step in steps if kind != TWO_BILLS
+            (n, firm, step) for n, kind, firm, step in steps if kind not in ABOUT_BILLS
         ]
-        bills = [(n, firm, step) for n, kind, firm, step in steps if kind == TWO_BILLS]
+        bills = [
+            (n, firm, step, *ABOUT_BILLS[kind])
+            for n, kind, firm, step in steps
+            if kind in ABOUT_BILLS
+        ]
+        by_file = [
+            (by_file_of(firm), firm)
+            for firm in self.firms.values()
+            if self.files_pay_bills
+        ]
         restart = f"After a stop: {_wanted(self.everywhere[RESTART])}"
         files: dict[str, Any] = {
             "approval-policy.json": self._approval_policy(),
@@ -206,14 +227,15 @@ class Company:
                         "capability": name,
                         "transport": "https",
                         "destination": DESTINATION,
-                        "operation": TWO_BILLS_OPERATION,
+                        "operation": operation,
                         "parameters_schema": _schema(
-                            firm, step, ("firm", *SIGNED), "to_pay_paise"
+                            firm, step, signed, "to_pay_paise"
                         ),
                         "moves": False,
                     }
-                    for name, firm, step in bills
+                    for name, firm, step, operation, signed in bills
                 ]
+                + [_by_file(name, firm) for name, firm in by_file]
                 + [
                     {
                         "operation_id": RESTART,
@@ -232,7 +254,7 @@ class Company:
                     "capability": name,
                     "granted_by": "cbrain-payments company",
                 }
-                for name in [*(name for name, *_ in steps), RESTART]
+                for name in [*(name for name, *_ in (*steps, *by_file)), RESTART]
             ],
             "policy.json": {
                 "version": "1.0",
@@ -260,8 +282,12 @@ class Company:
                 for name, operation, parameters in [
                     *((name, OPERATION, list(PARAMETERS)) for name, _, _ in actions),
                     *(
-                        (name, TWO_BILLS_OPERATION, ["firm", *SIGNED])
-                        for name, _, _ in bills
+                        (name, operation, list(signed))
+                        for name, _, _, operation, signed in bills
+                    ),
+                    *(
+                        (name, BY_FILE_OPERATION, list(BY_FILE_PARAMETERS))
+                        for name, _ in by_file
                     ),
                     (RESTART, RESTART_OPERATION, ["stop"]),
                 ]
@@ -318,6 +344,20 @@ class Company:
                 for step in firm.steps
             ]
             + [
+                # Only when PrivateVault holds one, for a reason of its own.
+                {
+                    "capability": by_file_of(firm),
+                    "min_approvals": firm.steps[-1].approvals,
+                    "roles": [f"{firm.key}/{role}" for role in firm.steps[-1].roles],
+                    "require": {
+                        f"{firm.key}/{role}": count
+                        for role, count in firm.steps[-1].require.items()
+                    },
+                }
+                for firm in self.firms.values()
+                if self.files_pay_bills
+            ]
+            + [
                 {
                     "capability": action,
                     "min_approvals": step.approvals,
@@ -362,6 +402,10 @@ class Company:
                 )
 
 
+def by_file_of(firm: Firm) -> str:
+    return f"payments.{BY_FILE}.{firm.key}"
+
+
 def capability(kind: str, firm: str, step: Step) -> str:
     return f"payments.{kind}.{firm}.step{step.number}"
 
@@ -387,12 +431,53 @@ def _schema(
         "properties": {
             **{name: text for name in names},
             "firm": {"type": "string", "const": firm.key},
+            **({"bills": _BILLS} if "bills" in names else {}),
             amount: {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": step.up_to_paise,
             },
         },
+    }
+
+
+_BILLS = {
+    "type": "array",
+    "items": {"type": "string", "minLength": 1},
+    "minItems": 1,
+    "maxItems": 50_000,
+}
+
+
+def _by_file(name: str, firm: Firm) -> dict[str, Any]:
+    """A bill that goes by file. For PrivateVault this is the payment: it moves money,
+    and takes the bill."""
+    text = {"type": "string", "minLength": 1}
+    return {
+        "operation_id": name,
+        "capability": name,
+        "transport": "https",
+        "destination": DESTINATION,
+        "operation": BY_FILE_OPERATION,
+        "parameters_schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": list(BY_FILE_PARAMETERS),
+            "properties": {
+                **{field: text for field in BY_FILE_PARAMETERS},
+                "firm": {"type": "string", "const": firm.key},
+                "paise": {"type": "integer", "minimum": 1, "maximum": MOST_PAISE},
+            },
+        },
+        "moves": {
+            "amount": "paise",
+            "unit": "minor",
+            "currencies": ["INR"],
+            "to": ["account"],
+            "to_kind": "bank account",
+        },
+        "names": {"IFSC": ["ifsc"]},
+        "bill": "bill",
     }
 
 
@@ -495,12 +580,14 @@ def _entries(
 __all__ = [
     "ACCOUNT",
     "LIMIT",
+    "NOT_PAID",
     "RESTART",
     "TWO_BILLS",
     "VENDOR",
     "Company",
     "Firm",
     "Step",
+    "by_file_of",
     "capability",
     "write",
 ]

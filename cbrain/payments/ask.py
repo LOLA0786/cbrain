@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import getpass
-from datetime import datetime
+from collections.abc import Mapping
+from typing import Any
 
-from cbrain.contracts import ActionIntent
+from cbrain.contracts import ActionIntent, ExecutionStatus
 from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees
 from cbrain.execution.approval import ApprovalError, QuestionState
-from cbrain.payments.bills import Waiting
+from cbrain.payments.accounts import Payment
+from cbrain.payments.bills import Waiting, when
 from cbrain.payments.book import Stop
 from cbrain.payments.check import Finding, Result, vendor_id_for
 from cbrain.payments.company import (
     ACCOUNT,
     LIMIT,
+    NOT_PAID,
     RESTART,
     TWO_BILLS,
     VENDOR,
     Firm,
+    by_file_of,
     capability,
 )
 
@@ -129,11 +133,63 @@ def ask_two_bills(
         evidence={
             "firm_name": firm.name,
             "entered_by": bill.by,
-            "entered_at": _when(bill.at),
+            "entered_at": when(bill.at),
             "checked_by": user(),
         },
     )
     return _put(gateway, intent)
+
+
+def take_by_file(
+    gateway: Gateway, firm: Firm, payment: Payment, number: str, *, again: bool
+) -> tuple[str, bool]:
+    """Take this payment's bill at PrivateVault: it goes by file. An empty text when it
+    is done, and whether somebody is asked. `number` is the book's, for this try."""
+    action = by_file_of(firm)
+    request_id, state = gateway.approvals.number_for(
+        "bill", f"{action} {payment.bill} {number}", again=again
+    )
+    if state is None:
+        intent = gateway.intent(
+            action,
+            request_id,
+            arguments={"firm": firm.key, **payment.as_json()},
+            evidence={"firm_name": firm.name, "checked_by": user()},
+        )
+        done = gateway.runtime.execute(intent, _nothing_here)
+        if done.status is ExecutionStatus.EXECUTED:
+            return "", False
+        if done.reason == "privatevault_block:bill":
+            return "no permit for this bill. Another payment has it, most likely", False
+        if done.status is not ExecutionStatus.REVIEW_REQUIRED:
+            return f"PrivateVault: {done.status.value}, {done.reason}", False
+        state = gateway.approvals.question(request_id).state
+    if state is QuestionState.REFUSED:
+        return "the approver said NO. To ask once more: --ask-again", False
+    return "PrivateVault holds it, and the approver is asked", True
+
+
+def ask_not_paid(
+    gateway: Gateway, firm: Firm, signed: Mapping[str, Any], *, again: bool
+) -> str:
+    """Whether it is certain that this was not paid: the question's number."""
+    paise = signed["to_pay_paise"]
+    if (step := firm.step_for(paise)) is None:
+        raise NotAsked(f"nobody at {firm.name} may approve {rupees(paise, '')}")
+    action = capability(NOT_PAID, firm.key, step)
+    request_id, state = _question(
+        gateway, f"{action} {signed['of']} {signed['what']}", again=again
+    )
+    if state is not None:
+        return request_id
+    intent = gateway.intent(
+        action,
+        request_id,
+        arguments={"firm": firm.key, **signed},
+        evidence={"firm_name": firm.name, "checked_by": user()},
+    )
+    _put(gateway, intent)
+    return request_id
 
 
 def ask_restart(gateway: Gateway, stop: Stop, *, again: bool) -> QuestionState:
@@ -147,7 +203,7 @@ def ask_restart(gateway: Gateway, stop: Stop, *, again: bool) -> QuestionState:
         arguments={"stop": stop.id},
         evidence={
             "stopped_by": stop.by,
-            "stopped_at": _when(stop.at),
+            "stopped_at": when(stop.at),
             "checked_by": user(),
         },
     )
@@ -173,10 +229,6 @@ def _question(
     return gateway.approvals.number_for("accept", what, again=again)
 
 
-def _when(at: float) -> str:
-    return datetime.fromtimestamp(at).astimezone().strftime("%d-%m-%Y %H:%M")
-
-
 def user() -> str:
     """The login that ran the check, for the record."""
     try:
@@ -189,4 +241,12 @@ def _nothing_here(_: object) -> None:
     raise ApprovalError("the vendor book is behind the sidecar only")
 
 
-__all__ = ["NotAsked", "ask", "ask_restart", "ask_two_bills", "user"]
+__all__ = [
+    "NotAsked",
+    "ask",
+    "ask_not_paid",
+    "ask_restart",
+    "ask_two_bills",
+    "take_by_file",
+    "user",
+]

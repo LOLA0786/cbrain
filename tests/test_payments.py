@@ -444,7 +444,7 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     company = Company.read({k: v for k, v in COMPANY.items() if k != "memory"})
     files = company.files()
     names = [entry["capability"] for entry in files["grants.json"]]
-    assert len(names) == len(set(names)) == 4 * (3 + 2) + 1
+    assert len(names) == len(set(names)) == 5 * (3 + 2) + 1
     for name in ("operations.json", "policy.json"):
         (listed,) = [v for v in files[name].values() if isinstance(v, list)]
         assert [entry["capability"] for entry in listed] == names

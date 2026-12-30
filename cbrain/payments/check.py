@@ -82,10 +82,10 @@ def check(claims: Iterable[Claim], vendors: Sequence[Vendor]) -> list[Result]:
     named: dict[str, list[Vendor]] = {}
     for vendor in vendors:
         named.setdefault(same_name(vendor.name), []).append(vendor)
-    seen: dict[tuple[Account, int | None, str], str] = {}
+    seen: dict[object, str] = {}
     results = []
     for claim in claims:
-        payment = (claim.account, claim.paise, claim.reference)
+        payment = claim.bill or (claim.account, claim.paise, claim.reference)
         if claim.paise is not None and payment in seen:
             payee = owner.get(claim.account)
             results.append(Result(claim, Finding.TWICE, payee, where=seen[payment]))

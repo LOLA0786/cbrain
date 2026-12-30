@@ -34,6 +34,7 @@ from cbrain.payments.accounts import (
     PaymentDataError,
     clean_name,
     every_line,
+    read_bill_id,
     read_paise,
 )
 from cbrain.payments.book import (
@@ -58,7 +59,6 @@ QUESTION, ANSWER = "pv-bill-question/0.1", "pv-bill-answer/0.1"
 # takes the signature for exactly these.
 SIGNED = ("bill", "vendor_name", "to_pay_paise", "this_bill", "looks_like")
 SAME_SUM_DAYS = 30
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _DAY = re.compile(r"[0-9]{2}-[0-9]{2}-[0-9]{4}")
 _ASKED = re.compile(r"[0-9a-f]{64}")
 
@@ -87,6 +87,7 @@ _SCHEMA = (
         told_at REAL,
         UNIQUE (firm, bill, version)
     )""",
+    "CREATE INDEX IF NOT EXISTS bills_by_id ON bills (bill)",
     "CREATE INDEX IF NOT EXISTS bills_by_parts ON bills (firm, parts)",
     "CREATE INDEX IF NOT EXISTS bills_by_joined ON bills (firm, joined)",
     "CREATE INDEX IF NOT EXISTS bills_by_sum ON bills (firm, paise, number)",
@@ -96,6 +97,20 @@ _SCHEMA = (
         at REAL NOT NULL,
         PRIMARY KEY (earlier, later)
     )""",
+    # The bills that go by a file for net banking (`by_file.py`), each once.
+    """CREATE TABLE IF NOT EXISTS by_file (
+        id INTEGER PRIMARY KEY,
+        firm TEXT NOT NULL,
+        bill TEXT NOT NULL,
+        seq INTEGER NOT NULL REFERENCES bills,
+        at REAL NOT NULL,
+        file TEXT,
+        name TEXT,
+        passed_at REAL,
+        not_paid_at REAL
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS by_file_once ON by_file (firm, bill)"
+    " WHERE not_paid_at IS NULL",
 )
 # `e` may have been paid, or may still be.
 _COUNTS = "(e.latest OR e.told_at IS NOT NULL)"
@@ -137,10 +152,6 @@ class Bill:
         whole: int | None,
         closed: str,
     ) -> Bill:
-        if _ID.fullmatch(bill) is None:
-            raise PaymentDataError(
-                f"{bill!a} is no bill ID: letters, digits and . _ : / - only"
-            )
         for amount in (paise,) if whole is None else (paise, whole):
             if type(amount) is not int or amount < 1:
                 raise PaymentDataError("an amount is a whole number of paise")
@@ -149,7 +160,7 @@ class Bill:
         number = clean_name(invoice)
         _comparable(number)
         return cls(
-            bill=bill,
+            bill=read_bill_id(bill),
             vendor=clean_name(vendor),
             invoice=number,
             day=_day(date),
@@ -186,8 +197,8 @@ class Bills:
     def __init__(
         self, path: str | Path, *, clock: Callable[[], float] = time.time
     ) -> None:
-        self._path, self._clock = Path(path), clock
-        with locked(self._path) as db:
+        self.path, self._clock = Path(path), clock
+        with locked(self.path) as db:
             for statement in _SCHEMA:
                 db.execute(statement)
 
@@ -195,7 +206,7 @@ class Bills:
         """All of them or none. An ID that is here already is a correction."""
         if len({bill.bill for bill in bills}) != len(bills):
             raise PaymentDataError("a bill ID is there twice")
-        with locked(self._path) as db:
+        with locked(self.path) as db:
             if not db.execute("SELECT 1 FROM vendors WHERE firm=?", (firm,)).fetchone():
                 raise PaymentDataError(f"the book has no vendors of {firm}")
             changed = [
@@ -203,6 +214,7 @@ class Bills:
                 for bill in bills
                 if _latest(db, firm, bill.bill) != bill
             ]
+            _require_one_firm(db, firm, [bill.bill for _, bill in changed])
             _require_wholes(db, [seq for (seq, _), _ in changed])
             return Written(
                 new=sum(version == 1 for (_, version), _ in changed),
@@ -225,12 +237,12 @@ class Bills:
 
     def waiting(self, firm: str) -> list[Waiting]:
         """Each bill that looks like an earlier one, and nobody has signed about it."""
-        with locked(self._path) as db:
+        with locked(self.path) as db:
             return _waiting(db, "b.firm=?", (firm,))
 
     def two_bills(self, firm: str, signed: dict[str, Any]) -> None:
         """Somebody has signed that these are two bills, or more."""
-        with locked(self._path) as db:
+        with locked(self.path) as db:
             if (stop := stop_that_holds(db)) is not None:
                 raise PaymentDataError(f"everything is stopped, by {stop.by}")
             open_now = _waiting(db, "b.firm=? AND b.bill=?", (firm, signed["bill"]))
@@ -242,20 +254,26 @@ class Bills:
                 (self._clock(), firm, signed["bill"]),
             )
 
-    def ask(self, firm: str, bill_id: str) -> dict[str, Any] | None:
-        """PrivateVault's question. None: there is no bill of exactly this name."""
-        with locked(self._path) as db:
+    def ask(self, firm: str | None, bill_id: str) -> dict[str, Any] | None:
+        """PrivateVault's question, about one firm or about all. None: there is no bill
+        of exactly this name."""
+        with locked(self.path) as db:
             row = db.execute(
-                "SELECT seq, version, paise, ifsc, number, closed FROM bills"
-                " WHERE firm=? AND bill=? AND latest",
-                (firm, bill_id),
+                f"SELECT firm, seq, version, {BILL} FROM bills"
+                " WHERE bill=? AND firm=coalesce(?, firm) AND latest",
+                (bill_id, firm),
             ).fetchone()
             if row is None:
-                if db.execute("SELECT 1 FROM bills WHERE firm=?", (firm,)).fetchone():
+                if db.execute(
+                    "SELECT 1 FROM bills WHERE firm=coalesce(?, firm)", (firm,)
+                ).fetchone():
                     return None
-                raise LookupError(f"the book has no bills of {firm}")
-            seq, version, paise, ifsc, number, closed = row
-            why = self._why_not(db, firm, bill_id, closed)
+                raise LookupError(f"the book has no bills of {firm or 'any firm'}")
+            owner, seq, version, *rest = row
+            bill = bill_of(rest)
+            why = why_not_payable(db, owner, bill)
+            if why is None and (way := way_of(db, owner, bill_id)) is not None:
+                why = f"it is {way.in_words()}"
             if why is None:
                 db.execute(
                     "UPDATE bills SET told_at=? WHERE seq=? AND told_at IS NULL",
@@ -265,24 +283,13 @@ class Bills:
             "id": bill_id,
             "version": version,
             "payable": why is None,
-            "minor_units": paise,
+            "minor_units": bill.paise,
             "currency": "INR",
-            "to": {"bank account": [number], "IFSC": [ifsc]},
+            "to": {
+                "bank account": [bill.account.number],
+                "IFSC": [bill.account.ifsc],
+            },
         } | ({} if why is None else {"why": why})
-
-    def _why_not(
-        self, db: sqlite3.Connection, firm: str, bill_id: str, closed: str
-    ) -> str | None:
-        if (stop := stop_that_holds(db)) is not None:
-            return f"everything is stopped, by {stop.by}"
-        if closed:
-            said = "".join(char for char in closed if char.isprintable())
-            return f"the office has closed it: {said}"
-        if _waiting(db, "b.firm=? AND b.bill=?", (firm, bill_id)):
-            return (
-                "it looks like an earlier one, and nobody has signed that they are two"
-            )
-        return None
 
     def _put(
         self, db: sqlite3.Connection, firm: str, bill: Bill, by: str
@@ -307,10 +314,50 @@ class Bills:
         return seq, version
 
 
-_BILL = "bill, vendor, invoice, day, ifsc, number, paise, whole, closed"
+BILL = "bill, vendor, invoice, day, ifsc, number, paise, whole, closed"
 
 
-def _bill(row: Sequence[Any]) -> Bill:
+@dataclass(frozen=True, slots=True)
+class Way:
+    """This bill goes by a file for net banking: which version of it, and the file, once
+    that has passed."""
+
+    seq: int
+    file: str | None
+    name: str | None
+    passed_at: float | None
+
+    def in_words(self) -> str:
+        if self.passed_at is None:
+            return "on its way into a file for net banking"
+        return f"in {self.name}, let through on {when(self.passed_at)}"
+
+
+def way_of(db: sqlite3.Connection, firm: str, bill_id: str) -> Way | None:
+    row = db.execute(
+        "SELECT seq, file, name, passed_at FROM by_file"
+        " WHERE firm=? AND bill=? AND not_paid_at IS NULL",
+        (firm, bill_id),
+    ).fetchone()
+    return None if row is None else Way(*row)
+
+
+def why_not_payable(db: sqlite3.Connection, firm: str, bill: Bill) -> str | None:
+    if (stop := stop_that_holds(db)) is not None:
+        return f"everything is stopped, by {stop.by}"
+    if bill.closed:
+        said = "".join(char for char in bill.closed if char.isprintable())
+        return f"the office has closed it: {said}"
+    if _waiting(db, "b.firm=? AND b.bill=?", (firm, bill.bill)):
+        return "it looks like an earlier one, and nobody has signed that they are two"
+    return None
+
+
+def when(at: float) -> str:
+    return datetime.fromtimestamp(at).astimezone().strftime("%d-%m-%Y %H:%M")
+
+
+def bill_of(row: Sequence[Any]) -> Bill:
     bill, vendor, invoice, day, ifsc, number, paise, whole, closed = row
     account = Account(ifsc, number)
     return Bill(bill, vendor, invoice, day, account, paise, whole, closed)
@@ -318,16 +365,16 @@ def _bill(row: Sequence[Any]) -> Bill:
 
 def _latest(db: sqlite3.Connection, firm: str, bill_id: str) -> Bill | None:
     row = db.execute(
-        f"SELECT {_BILL} FROM bills WHERE firm=? AND bill=? AND latest", (firm, bill_id)
+        f"SELECT {BILL} FROM bills WHERE firm=? AND bill=? AND latest", (firm, bill_id)
     ).fetchone()
-    return None if row is None else _bill(row)
+    return None if row is None else bill_of(row)
 
 
 def _waiting(
     db: sqlite3.Connection, where: str, values: Sequence[Any]
 ) -> list[Waiting]:
-    mine = ", ".join(f"b.{name}" for name in _BILL.split(", "))
-    others = ", ".join(f"e.{name}" for name in _BILL.split(", "))
+    mine = ", ".join(f"b.{name}" for name in BILL.split(", "))
+    others = ", ".join(f"e.{name}" for name in BILL.split(", "))
     rows = db.execute(
         f"SELECT b.by, b.at, e.latest, {mine}, {others} FROM bills b JOIN bills e"
         f" ON {_LOOKS_LIKE} WHERE {where} AND b.latest AND b.closed=''"
@@ -336,7 +383,7 @@ def _waiting(
     )
     found: dict[str, Waiting] = {}
     for by, at, latest, *rest in rows:
-        bill, earlier = _bill(rest[:9]), in_words(_bill(rest[9:]))
+        bill, earlier = bill_of(rest[:9]), in_words(bill_of(rest[9:]))
         if not latest:
             earlier += ", before it was corrected"
         if bill.bill in found:
@@ -345,6 +392,18 @@ def _waiting(
         signed = (bill.bill, bill.vendor, bill.paise, in_words(bill), earlier)
         found[bill.bill] = Waiting(dict(zip(SIGNED, signed, strict=True)), by, at)
     return list(found.values())
+
+
+def _require_one_firm(db: sqlite3.Connection, firm: str, bills: Iterable[str]) -> None:
+    """PrivateVault knows a bill by its ID alone."""
+    for bill in bills:
+        row = db.execute(
+            "SELECT firm FROM bills WHERE bill=? AND firm!=?", (bill, firm)
+        ).fetchone()
+        if row is not None:
+            raise PaymentDataError(
+                f"{bill} is a bill of {row[0]}. Each firm needs IDs of its own"
+            )
 
 
 def _require_wholes(db: sqlite3.Connection, changed: Iterable[int]) -> None:
@@ -509,7 +568,7 @@ def routes(
         except (ValueError, KeyError, TypeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         try:
-            bill = bills.ask(request.path_params["firm"], bill_id)
+            bill = bills.ask(request.path_params.get("firm"), bill_id)
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         return JSONResponse({"spec": ANSWER, "question": question, "bill": bill})
@@ -559,6 +618,7 @@ def routes(
     here = "/v1/firms/{firm}/bills"
     return [
         Route(here, ask, methods=["POST"]),
+        Route("/v1/bills", ask, methods=["POST"]),  # of all firms
         Route(here, write, methods=["PUT"]),
         Route(here, waiting, methods=["GET"]),
         Route("/v1/two-bills", two_bills, methods=["POST"]),
@@ -611,14 +671,20 @@ class BillsClient(Line):
 
 
 __all__ = [
+    "BILL",
     "COLUMNS",
     "SIGNED",
     "Bill",
     "Bills",
     "BillsClient",
     "Waiting",
+    "Way",
     "Written",
+    "bill_of",
     "in_words",
     "read_bills",
     "routes",
+    "way_of",
+    "when",
+    "why_not_payable",
 ]

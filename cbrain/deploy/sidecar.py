@@ -76,8 +76,8 @@ def load(raw: object) -> Callable[[], ThreadingHTTPServer]:
     receiver = None
     if "receiver" in config:
         receiver = _receiver(config["receiver"], trust, paying)
-    elif any(target.pays_bills for target in paying):
-        raise ConfigurationError("a target with pays_bills needs receiver")
+    elif any(target.pays_bills or target.not_paid for target in paying):
+        raise ConfigurationError("a target with pays_bills or not_paid needs receiver")
     timeout = config.get("target_timeout_seconds", 10)
     if type(timeout) not in (int, float) or not 0 < timeout <= 300:
         raise ConfigurationError("target_timeout_seconds must be from 0 to 300")
@@ -210,7 +210,7 @@ def _targets(
             item,
             where,
             needed=("destination", "host", "port", "operations", "credential"),
-            optional=("pays_bills",),
+            optional=("pays_bills", "not_paid"),
         )
         credential = strict.object_of(
             target["credential"],
@@ -241,10 +241,15 @@ def _targets(
             raise ConfigurationError(f"{binding.environment_variable} is not set")
         routes[route.destination] = route
         pays = strict.texts(target, "pays_bills") if "pays_bills" in target else set()
-        if not pays <= route.operations:
-            raise ConfigurationError(f"{where}: pays_bills has another operation")
+        not_paid = strict.text(target, "not_paid") if "not_paid" in target else None
+        if not {*pays, *([not_paid] if not_paid else [])} <= route.operations:
+            raise ConfigurationError(
+                f"{where}: pays_bills or not_paid has another operation"
+            )
         paying.append(
-            PayingTarget(route.credential_audience, route.destination, frozenset(pays))
+            PayingTarget(
+                route.credential_audience, route.destination, frozenset(pays), not_paid
+            )
         )
     return routes, credentials, paying
 

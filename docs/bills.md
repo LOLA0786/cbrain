@@ -71,16 +71,49 @@ paid, that version counts for good: the same invoice under another ID waits, and
 instalment counts with the most that it was. A typing mistake that is corrected before
 anybody has asked costs no question.
 
+## Files for net banking
+
+If the bank's layout says which column has the bill (`"bill": "Remarks"` in `fields`, see
+[payment-check.md](payment-check.md#a-banks-layout)), `cbrain-payments check` takes the bill
+of every payment at PrivateVault before the file is ready:
+
+- the payment has to be its bill exactly: account and amount;
+- what an agent has paid does not go by file, and what goes by file no agent can pay;
+- a bill goes with one file. The same file again is the same file.
+
+If one payment cannot go, the file is not ready. A bill that was taken already goes with the
+next file. 500 bills took 17 seconds on a small computer.
+
+A line without a bill, such as a salary, does not fit that layout. Keep it in a file with a
+layout of its own.
+
+## When it was not paid
+
+A file was never uploaded, the bank sent a payment back, or gave an agent no clear answer:
+
+```bash
+cbrain-payments not-paid /etc/cbrain/payments.json today.csv --wait 30
+cbrain-payments not-paid /etc/cbrain/payments.json --bill AP-2026-0412 --wait 30
+```
+
+Somebody signs on the phone that it is certain. Who is asked goes by the amount. The file is
+taken out of the ready folder before that. After the yes, the sidecar signs that nothing was
+paid, `pv bills ask` brings that to PrivateVault, and the bill can be paid. What an agent has
+paid, and the bank has said yes to, cannot be signed away.
+
 ## Set it up
 
 1. The vendor book's server keeps the bills too, in the same database. Two more tokens for it:
    `VENDOR_BOOK_BILLS_TOKEN` for the office, which writes bills, and
    `VENDOR_BOOK_ASK_BILLS_TOKEN` for PrivateVault, which asks. Neither opens anything else.
 2. `bills` in `deploy/payments.example.json` names the first one.
-3. The sidecar may call `POST /v1/two-bills` at `vendor-book`, beside `/v1/accounts` and
-   `/v1/restart`.
-4. `cbrain-payments company` once more, and restart PrivateVault and the desk. There is a new
-   question, `payments.two_bills`, with the steps and people that you have.
+3. The sidecar may call `POST /v1/two-bills`, `POST /v1/by-file` and `POST /v1/not-paid` at
+   `vendor-book`, beside `/v1/accounts` and `/v1/restart`.
+4. `"files_pay_bills": true` in the company file, if files pay them. Then
+   `cbrain-payments company` once more, and restart PrivateVault and the desk. There are two
+   new questions, `payments.two_bills` and `payments.not_paid`, with the steps and people that
+   you have. For files, add `payments.by_file.FIRM` to `PV_BASELINE_CAPABILITIES`. Leave it
+   out of the payment guard: the book counts those payments when the file passes.
 5. In PrivateVault (0.8.0 or later), the operation that pays says which field has the bill,
    and `PV_BILL_BOOK_FILE` where to ask:
 
@@ -91,12 +124,12 @@ anybody has asked costs no question.
 
 ```json
 {"spec": "pv-bill-book/0.1",
- "asks": {"url": "https://vendor-book:8460/v1/firms/FIRM/bills",
+ "asks": {"url": "https://vendor-book:8460/v1/bills",
           "token_file": "/run/secrets/ask-bills-token", "ca_file": "/etc/pv/book-ca.pem"}}
 ```
 
 6. The sidecar needs [its part about bills](run-the-sidecar.md#bills). Without it a bill whose
-   payment failed stays taken for good.
+   payment failed stays taken for good, and `not-paid` does nothing.
 
 From then on every permit of that PrivateVault names its bill, or that it has none. The
 gateway here does that by itself.
@@ -106,10 +139,15 @@ be paid.
 
 ## Limits
 
-- When the bank gave no clear answer, the bill stays taken, and nothing here lets a person
-  say that it was not paid.
-- A payment file for net banking does not take its bills yet. The same bill could be paid by
-  a file and by an API.
+- Nothing here asks the bank. That a file was paid, or was not, is what a person says.
+- **Whoever signs `not-paid` for something that was paid has it paid twice.** Look at the
+  bank's statement first.
+- A copy of a ready file that somebody has kept can still be uploaded after that.
+- Only files whose layout names the bill are looked at. The same bill in a file of another
+  layout, or typed into the bank's website, is not seen.
+- When a check breaks off in the middle, one bill can stay taken for some five minutes.
+- Every bill that went by file stays on the list that `pv bills ask` goes through: nobody
+  tells it that the bank has paid. It asks about 300 a second.
 - The book does not look whether the owner knows the account of a bill. The office is told,
   and the payment guard ([payment-check.md](payment-check.md#payments-by-an-api)) holds such a
   payment. Turn it on.
@@ -120,7 +158,7 @@ be paid.
 - Whoever writes the bills may also be somebody who can sign. Give the roles accordingly.
 - A book that is started from a backup has forgotten the bills of the time since, and what
   it told about them. Put those lists in again before anything is paid.
-- One PrivateVault asks for the bills of one firm. Two firms of one organisation need IDs that
-  differ, such as `steel/AP-0412`.
+- PrivateVault knows a bill by its ID alone. Two firms in one book need IDs that differ, such
+  as `steel/AP-0412`, and the book takes no others.
 - No list from a real Tally or another program has been read yet. The one above has to be made
   from it.

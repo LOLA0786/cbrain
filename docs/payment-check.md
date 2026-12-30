@@ -32,6 +32,9 @@ bank.
 - Every column stands once: in `fields`, in `fixed` (the one value it may have) or in
   `unused`. Think before you write `unused`. If the bank pays by a beneficiary code and
   not by the account number, this check does not fit that file.
+- `bill` in `fields` names the column with the bill's ID. Then the file pays
+  [bills](bills.md#files-for-net-banking), each once. Leave out `reference` if it is the same
+  column.
 - A file is read only if its header is exactly the one written down. No header: name the
   layout with `--layout`.
 - Quotes are refused unless `quotes` says that the bank reads them.
@@ -182,8 +185,7 @@ key is proven.
    What is wrong in it is "known" from then on. Then
    `cbrain-vendor-book learn CONFIG FIRM list.csv`, once.
 3. The sidecar gets the book as a target: destination `vendor-book`, operations
-   `POST /v1/accounts`, `POST /v1/restart` and `POST /v1/two-bills`, and the token that
-   writes.
+   `POST /v1/accounts` and `POST /v1/restart`, and the token that writes.
 4. `cbrain-payments company company.json /etc/cbrain/privatevault`, and PrivateVault in
    its secure profile with `PV_APPROVAL_POLICY_FILE`, `PV_OPERATIONS_FILE`,
    `PV_GRANTS_FILE` and `PV_POLICY_FILE` pointing there. After a change of the company
@@ -215,7 +217,8 @@ could not be checked.
   is a question of its own, and a small one goes to a small step. There is no limit yet
   for all new accounts of a firm together.
 - A ready file that is uploaded to the bank twice is counted once.
-- A file that passed and was never uploaded counts all the same.
+- A file that passed and was never uploaded counts all the same. If it pays bills,
+  `cbrain-payments not-paid` takes it out of the count.
 - The plant is written down and does not decide who approves. The firm does.
 - Who made the file is written down by their computer login (`checked_by`). That the
   maker does not approve it as well is not enforced: give the roles accordingly.
