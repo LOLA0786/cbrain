@@ -128,6 +128,9 @@ class PrivateVaultDecision:
     # What guards said about a held action. A person has to read it, and their
     # approval has to name exactly this list.
     warnings: tuple[GuardWarning, ...] = ()
+    # The bill that this pays, as PrivateVault got it from the bill book. None: it pays
+    # none. The permit has to name it.
+    bill_digest: str | None = None
 
     @property
     def record(self) -> dict[str, Any]:
@@ -434,6 +437,16 @@ def _warnings(body: Mapping[str, Any]) -> tuple[GuardWarning, ...]:
     return tuple(warnings)
 
 
+def _bill_digest(body: Mapping[str, Any]) -> str | None:
+    bill = body.get("bill")
+    if bill is None:
+        return None
+    digest = bill.get("digest") if isinstance(bill, Mapping) else None
+    if not isinstance(digest, str) or _SHA256_PREFIXED.fullmatch(digest) is None:
+        raise PrivateVaultProtocolError("PrivateVault's bill has no digest")
+    return digest
+
+
 def _snapshot_record(value: object) -> bytes:
     if not isinstance(value, Mapping):
         raise PrivateVaultProtocolError(
@@ -532,4 +545,5 @@ class PrivateVaultDecisionClient:
             request_id=request_id,
             _record_json=record_json,
             warnings=_warnings(response.body),
+            bill_digest=_bill_digest(response.body),
         )

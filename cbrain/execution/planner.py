@@ -26,6 +26,10 @@ from cbrain.contracts import ActionIntent
 from cbrain.dispatch import PreparedDispatch
 from cbrain.execution.gateway import PlannedDispatch
 
+# PrivateVault keeps this field for the bill that a payment pays (ADR 0082 there), and
+# wants zeros for everything else. The gateway puts in what the decision names.
+NO_BILL = "sha256:" + "0" * 64
+
 
 class DispatchPlanningError(RuntimeError):
     """The intent could not be turned into a permitted outbound request."""
@@ -123,7 +127,7 @@ class HttpDispatchPlanner:
             "tool_artifact_digest": route.tool_artifact_digest
             or _digest(route.operation.encode("utf-8")),
             "credential_audience": route.credential_audience,
-            "idempotency_key_digest": _digest(action.idempotency_key.encode("utf-8")),
+            "idempotency_key_digest": NO_BILL,
             "retry_policy_digest": route.retry_policy_digest or _digest(b"no-retry"),
             "serialization": "pv-json-parameters/0.1",
         }

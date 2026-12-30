@@ -12,7 +12,8 @@ and never retryable, because the effect may already exist.
 Order matters. The plan is built first, because the pinned PrivateVault server
 only seals a mintable decision when the exact execution action and dispatch
 context are part of the `/v1/decide` request. The same immutable plan is then
-carried through issuance and dispatch; nothing is re-planned after the decision.
+carried through issuance and dispatch; nothing is re-planned after the decision. One
+field is filled in then: the digest of the bill, which only PrivateVault can name.
 """
 
 from __future__ import annotations
@@ -230,6 +231,7 @@ class PrivateVaultExecutionGateway:
             return _control_failure(action, "unknown_verdict")
 
         try:
+            planned = _naming_the_bill(planned, decision.bill_digest)
             issued = self._issuer.issue(
                 action=action,
                 decision=decision,
@@ -392,6 +394,22 @@ def _decision_id(decision: PrivateVaultDecision) -> str | None:
         return None
 
     return value if isinstance(value, str) and value else None
+
+
+def _naming_the_bill(planned: PlannedDispatch, digest: str | None) -> PlannedDispatch:
+    if digest is None:
+        return planned
+    prepared = planned.prepared
+    dispatch = prepared.dispatch | {"idempotency_key_digest": digest}
+    return PlannedDispatch(
+        action=planned.action,
+        prepared=PreparedDispatch.capture(
+            request_id=prepared.request_id,
+            dispatch=dispatch,
+            wire_bytes=prepared.wire_bytes,
+            peer_identity_bytes=prepared.peer_identity_bytes,
+        ),
+    )
 
 
 def _control_failure(

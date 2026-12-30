@@ -368,7 +368,7 @@ Exact upstream identities are stored in [`upstreams.lock.json`](upstreams.lock.j
 | --- | --- | --- |
 | Hermes Agent | `NousResearch/hermes-agent` | `f3cda0ceb18d8ba7465a6d223098ef0e56c8fee1` |
 | GBrain | `garrytan/gbrain` | `c6dc0adf26a2d20df1147d2ec87c8922ca86d410` |
-| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `59810ee564bad3efad85f2223b9723497e0ff8e9` |
+| PrivateVault Agent DNA | `LOLA0786/privatevault-agent-dna` | `e6106af46330864036973d473c1366836c6b2fb2` |
 
 Upstream changes require review and conformance testing before these pins are updated.
 
