@@ -10,6 +10,7 @@
     "token_environment_variable": "VENDOR_BOOK_READ_TOKEN",
     "ca": "/run/tls/ca.pem"
   },
+  "bills": { "token_environment_variable": "VENDOR_BOOK_BILLS_TOKEN" },
   "layouts": "/etc/cbrain/bank-layouts.json",
   "ready": "/var/lib/cbrain/ready",
   "tally": {

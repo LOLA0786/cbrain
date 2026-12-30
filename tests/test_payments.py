@@ -444,7 +444,7 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     company = Company.read({k: v for k, v in COMPANY.items() if k != "memory"})
     files = company.files()
     names = [entry["capability"] for entry in files["grants.json"]]
-    assert len(names) == len(set(names)) == 3 * (3 + 2) + 1
+    assert len(names) == len(set(names)) == 4 * (3 + 2) + 1
     for name in ("operations.json", "policy.json"):
         (listed,) = [v for v in files[name].values() if isinstance(v, list)]
         assert [entry["capability"] for entry in listed] == names
@@ -452,8 +452,13 @@ def test_one_file_makes_the_rules_of_privatevault(tmp_path):
     schema = files["operations.json"]["operations"][0]["parameters_schema"]
     *asked, restart = files["operations.json"]["operations"]
     names = {"bank account": ["account"], "IFSC": ["ifsc"]}
-    assert all((one["moves"], one["names"]) == (False, names) for one in asked)
-    assert restart["moves"] is False and "names" not in restart
+    accounts, bills = asked[:15], asked[15:]
+    assert all((one["moves"], one["names"]) == (False, names) for one in accounts)
+    for one in (*bills, restart):
+        assert one["moves"] is False and "names" not in one
+    of_a_bill = bills[0]["parameters_schema"]["properties"]
+    assert of_a_bill["to_pay_paise"]["maximum"] == 5_00_000_00
+    assert of_a_bill["firm"] == {"type": "string", "const": "steel"}
     assert schema["properties"]["firm"] == {"type": "string", "const": "steel"}
     assert schema["properties"]["up_to_paise"]["maximum"] == 5_00_000_00
     assert schema["additionalProperties"] is False

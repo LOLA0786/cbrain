@@ -171,6 +171,28 @@
     "main": ["to_be_paid", "went_before", "file_total", "old_account", "account", "ifsc", "up_to_paise", "until_now", "hint", "firm_name"],
     "forms": {"up_to_paise": "rupees"}
   },
+  "payments.two_bills.*": {
+    "en": {
+      "ask": "{bill} of {vendor_name} looks like an earlier bill. Are both to be paid?",
+      "yes": "Yes, they are two bills",
+      "no": "No, it is one bill",
+      "note": "Look at both papers first. After a yes, each of them can be paid."
+    },
+    "labels": {
+      "this_bill": { "en": "The newer one" },
+      "looks_like": { "en": "It looks like" },
+      "to_pay_paise": { "en": "To be paid" },
+      "firm_name": { "en": "Company" },
+      "entered_by": { "en": "Entered by" },
+      "entered_at": { "en": "Entered on" },
+      "checked_by": { "en": "Asked by" },
+      "vendor_name": { "en": "Vendor" },
+      "bill": { "en": "Bill ID" },
+      "firm": { "en": "Company code" }
+    },
+    "main": ["this_bill", "looks_like", "to_pay_paise", "firm_name", "entered_by", "entered_at"],
+    "forms": {"to_pay_paise": "rupees"}
+  },
   "payments.restart": {
     "hinglish": {
       "ask": "Payments dobara chalu karein?",

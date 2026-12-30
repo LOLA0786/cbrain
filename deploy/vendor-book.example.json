@@ -11,5 +11,7 @@
   "read_token_environment_variable": "VENDOR_BOOK_READ_TOKEN",
   "write_token_environment_variable": "VENDOR_BOOK_WRITE_TOKEN",
   "stop_token_environment_variable": "VENDOR_BOOK_STOP_TOKEN",
-  "ask_token_environment_variable": "VENDOR_BOOK_ASK_TOKEN"
+  "ask_token_environment_variable": "VENDOR_BOOK_ASK_TOKEN",
+  "bills_token_environment_variable": "VENDOR_BOOK_BILLS_TOKEN",
+  "ask_bills_token_environment_variable": "VENDOR_BOOK_ASK_BILLS_TOKEN"
 }

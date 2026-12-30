@@ -2,6 +2,7 @@
 
     cbrain-payments check   CONFIG FILE       a payment file, before it is uploaded
     cbrain-payments tally   CONFIG            the vendors' accounts in Tally
+    cbrain-payments bills   CONFIG [FILE]     what is owed, for the bill book
     cbrain-payments run     CONFIG            do what was signed
     cbrain-payments restart CONFIG            after a stop: ask whether to go on
     cbrain-payments report  CONFIG --days 7   what it saw, and how often for nothing
@@ -12,6 +13,9 @@
 `check` and `tally` end with 0 if every account is known, 1 if something stops, and 2 if
 it could not be checked. Only a file that passes is put into the ready folder. With the
 mode "observe" nothing stops: it says what it would have stopped, and counts.
+
+`bills` ends with 1 while a bill waits: it looks like an earlier one, and nobody has
+signed that they are two.
 
 When somebody has stopped everything on the phone, no file passes and no account is
 added. What lay in the ready folder is put aside in ready/stopped.
@@ -27,10 +31,11 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from cbrain.deploy import gateway as gateway_file
 from cbrain.deploy import strict
@@ -40,7 +45,8 @@ from cbrain.desk.wording import rupees, visible
 from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
 from cbrain.payments import company as company_file
 from cbrain.payments.accounts import Account, Claim, PaymentDataError
-from cbrain.payments.ask import NotAsked, ask, ask_restart
+from cbrain.payments.ask import NotAsked, ask, ask_restart, ask_two_bills, user
+from cbrain.payments.bills import BillsClient, Waiting, read_bills
 from cbrain.payments.book import BookClient, Stop, write_list
 from cbrain.payments.check import DAYS, Finding, Hint, Result, check
 from cbrain.payments.company import Company, Firm
@@ -74,6 +80,7 @@ class Config:
     layouts: Layouts
     ready: Path
     tally: Tally | None
+    bills: BillsClient | None
 
 
 @dataclass(slots=True)
@@ -91,7 +98,7 @@ def load(raw: object) -> Config:
         "config",
         needed=("gateway", "company", "firm", "mode", "findings")
         + ("book", "layouts", "ready"),
-        optional=("tally", "plant"),
+        optional=("tally", "plant", "bills"),
     )
     company = Company.read(strict.json_file(strict.path(config, "company")))
     key = strict.text(config, "firm")
@@ -109,9 +116,12 @@ def load(raw: object) -> Config:
         needed=("address", "token_environment_variable"),
         optional=("ca",),
     )
-    name = strict.text(book, "token_environment_variable")
-    if not (token := os.environ.get(name)):
-        raise ConfigurationError(f"{name} is not set")
+    address = strict.text(book, "address")
+    ca, bills = strict.path(book, "ca") if "ca" in book else None, None
+    if "bills" in config:
+        name = ("token_environment_variable",)
+        mine = strict.object_of(config["bills"], "bills", needed=name)
+        bills = BillsClient(address, firm=key, token=_token(mine), ca_file=ca)
     ready = Path(strict.path(config, "ready"))
     if not ready.is_dir():
         raise ConfigurationError(f"{ready} is not a folder")
@@ -121,16 +131,19 @@ def load(raw: object) -> Config:
         plant=plant,
         observe=config["mode"] == "observe",
         findings=Findings(strict.path(config, "findings")),
-        book=BookClient(
-            strict.text(book, "address"),
-            firm=key,
-            token=token,
-            ca_file=strict.path(book, "ca") if "ca" in book else None,
-        ),
+        book=BookClient(address, firm=key, token=_token(book), ca_file=ca),
+        bills=bills,
         layouts=Layouts(strict.json_file(strict.path(config, "layouts"))),
         ready=ready,
         tally=_tally(config["tally"]) if "tally" in config else None,
     )
+
+
+def _token(raw: Mapping[str, Any]) -> str:
+    name = strict.text(raw, "token_environment_variable")
+    if not (token := os.environ.get(name)):
+        raise ConfigurationError(f"{name} is not set")
+    return token
 
 
 def _tally(raw: object) -> Tally:
@@ -202,6 +215,60 @@ def check_tally(config: Config, args: argparse.Namespace) -> int:
         return _stop(config, "Tally has accounts that nobody has approved.")
     print("\nEvery account in Tally is known.")
     return 0
+
+
+def enter_bills(config: Config, args: argparse.Namespace) -> int:
+    """Write the file's bills, and ask about each one that looks like an earlier one,
+    from this file or not."""
+    if config.bills is None:
+        raise ConfigurationError("bills is not in the configuration")
+    if args.file:
+        path = Path(args.file)
+        with path.open("rb") as file:
+            found = read_bills(file.read(MAX_BYTES + 1))
+        done = config.bills.write(found, by=user())
+        print(
+            f"{path.name}: {done.new} new, {done.corrected} corrected,"
+            f" {done.as_before} as before"
+        )
+        for one in done.same_sum:
+            print(f"  LOOK AT IT: {one}")
+        for one in done.unknown_accounts:
+            print(f"  {one} is no account that the owner knows")
+    until, told = time.monotonic() + args.wait * 60, ""
+    while waiting := config.bills.waiting():
+        if (stop := config.book.stopped()) is not None:
+            _halted(config, stop)
+            return 1
+        report, still_open = _ask_about(config, waiting, args)
+        args.ask_again = False
+        if report != told:
+            told = report
+            print(report, flush=True)
+        if not still_open or time.monotonic() >= until:
+            print(f"\nSTOP. {len(waiting)} bills cannot be paid.")
+            return 1
+        time.sleep(1)
+        run_approved(config.gateway.runtime, config.gateway.approvals)
+    print("\nNo bill waits.")
+    return 0
+
+
+def _ask_about(
+    config: Config, waiting: list[Waiting], args: argparse.Namespace
+) -> tuple[str, bool]:
+    lines, still_open = [], False
+    for bill in waiting:
+        lines.append(f"  {visible(bill.signed['this_bill'])}")
+        lines.append(f"      LOOKS LIKE {visible(bill.signed['looks_like'])}")
+        try:
+            again = args.ask_again
+            state = ask_two_bills(config.gateway, config.firm, bill, again=again)
+            still_open |= state is not QuestionState.REFUSED
+            lines.append(f"      {_ASKED[state]}")
+        except NotAsked as exc:
+            lines.append(f"      NOBODY COULD BE ASKED: {exc}")
+    return "\n".join(lines), still_open
 
 
 def _stop(config: Config, what: str) -> int:
@@ -409,12 +476,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "tally", "restart"):
+    for name in ("check", "tally", "bills", "restart"):
         command = commands.add_parser(name)
         command.add_argument("config")
         if name == "check":
             command.add_argument("file")
             command.add_argument("--layout", help="for a file that has no header")
+        elif name == "bills":
+            command.add_argument("file", nargs="?")
         elif name == "tally":
             command.add_argument("--save", help="write the accounts to a new CSV file")
         command.add_argument("--wait", type=int, default=0, metavar="MINUTES")
@@ -462,6 +531,7 @@ def _run(args: argparse.Namespace) -> int:
     work: dict[str, Callable[[Config, argparse.Namespace], int]] = {
         "check": check_file,
         "tally": check_tally,
+        "bills": enter_bills,
         "report": tell,
         "restart": restart,
     }

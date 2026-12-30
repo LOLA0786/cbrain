@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import csv
 import io
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,13 +15,19 @@ from typing import Any
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
-from cbrain.payments.accounts import Account, Claim, PaymentDataError, clean_name
+from cbrain.payments.accounts import (
+    Account,
+    Claim,
+    PaymentDataError,
+    clean_name,
+    every_line,
+    read_paise,
+)
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 50_000
 _DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|", "tilde": "~"}
 _ENCODINGS = {"utf-8", "windows-1252"}
-_AMOUNT = re.compile(r"([0-9]{1,13})(?:\.([0-9]{1,2}))?")
 _FIELDS = ("name", "account", "ifsc", "amount")
 _BINARY = {
     b"PK\x03\x04": "an Excel file",
@@ -147,17 +152,7 @@ class Layout:
             raise PaymentDataError("the file has no payment in it")
         if len(rows) > MAX_ROWS:
             raise PaymentDataError(f"more than {MAX_ROWS} payments")
-        problems: list[str] = []
-        claims = []
-        for line, row in enumerate(rows, first):
-            try:
-                claims.append(self._claim(f"line {line}", row))
-            except PaymentDataError as exc:
-                problems.append(f"line {line}: {exc}")
-        if problems:
-            more = f"\nand {len(problems) - 20} more" if len(problems) > 20 else ""
-            raise PaymentDataError("\n".join(problems[:20]) + more)
-        return claims
+        return every_line(rows, first, self._claim)
 
     def _claim(self, where: str, row: Sequence[str]) -> Claim:
         if len(row) != len(self.columns):
@@ -184,7 +179,7 @@ class Layout:
             where=where,
             name=clean_name(value["name"]),
             account=Account.read(value["ifsc"], value["account"]),
-            paise=_paise(value["amount"]),
+            paise=read_paise(value["amount"]),
             reference=value.get("reference", "").strip(),
         )
 
@@ -207,11 +202,7 @@ class Layouts:
 
     def read(self, content: bytes, name: str | None = None) -> tuple[str, list[Claim]]:
         """The payments of this file, by the layout that it fits, or the one named."""
-        if len(content) > MAX_BYTES:
-            raise PaymentDataError("the file is too big")
-        for start, kind in _BINARY.items():
-            if content.startswith(start):
-                raise PaymentDataError(f"this is {kind}. Only text files are read here")
+        require_text(content)
         if name is not None:
             if name not in self.all:
                 raise PaymentDataError(f"no layout has the name {name!r}")
@@ -225,13 +216,19 @@ class Layouts:
         return fitting[0].name, fitting[0].claims(content)
 
 
+def require_text(content: bytes) -> None:
+    if len(content) > MAX_BYTES:
+        raise PaymentDataError("the file is too big")
+    for start, kind in _BINARY.items():
+        if content.startswith(start):
+            raise PaymentDataError(f"this is {kind}. Only text files are read here")
+
+
 def describe(path: Path) -> dict[str, Any]:
     """A start for a new layout: the columns as they stand in the bank's template.
     What each one means is for a person to fill in, from the bank's own guide."""
     content = path.read_bytes()[:MAX_BYTES]
-    for start, kind in _BINARY.items():
-        if content.startswith(start):
-            raise PaymentDataError(f"this is {kind}. Only text files are read here")
+    require_text(content)
     text = content.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="strict")
     line = text.splitlines()[0] if text.strip() else ""
     name = max(_DELIMITERS, key=lambda key: line.count(_DELIMITERS[key]))
@@ -251,15 +248,4 @@ def describe(path: Path) -> dict[str, Any]:
     }
 
 
-def _paise(text: str) -> int:
-    found = _AMOUNT.fullmatch(text.strip())
-    if found is None:
-        raise PaymentDataError(f"the amount {text!r} is not like 125000.50")
-    rupees, paise = found.groups()
-    amount = int(rupees) * 100 + int((paise or "0").ljust(2, "0"))
-    if amount == 0:
-        raise PaymentDataError("the amount is zero")
-    return amount
-
-
-__all__ = ["Layout", "Layouts", "describe"]
+__all__ = ["MAX_BYTES", "MAX_ROWS", "Layout", "Layouts", "describe", "require_text"]

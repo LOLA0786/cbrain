@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
 _ACCOUNT = re.compile(r"[0-9]{9,18}")
+_AMOUNT = re.compile(r"([0-9]{1,13})(?:\.([0-9]{1,2}))?")
 _POWER = re.compile(r"[0-9][0-9.]*E[+-]?[0-9]+", re.IGNORECASE)
 
 
@@ -51,6 +53,36 @@ class Claim:
     reference: str = ""
 
 
+def read_paise(text: str) -> int:
+    found = _AMOUNT.fullmatch(text.strip())
+    if found is None:
+        raise PaymentDataError(f"the amount {text!r} is not like 125000.50")
+    rupees, paise = found.groups()
+    amount = int(rupees) * 100 + int((paise or "0").ljust(2, "0"))
+    if amount == 0:
+        raise PaymentDataError("the amount is zero")
+    return amount
+
+
+def every_line[T](
+    rows: Iterable[Sequence[str]],
+    first: int,
+    read: Callable[[str, Sequence[str]], T],
+) -> list[T]:
+    """All lines, or all that is wrong with them at once."""
+    problems: list[str] = []
+    found = []
+    for line, row in enumerate(rows, first):
+        try:
+            found.append(read(f"line {line}", row))
+        except PaymentDataError as exc:
+            problems.append(f"line {line}: {exc}")
+    if problems:
+        more = f"\nand {len(problems) - 20} more" if len(problems) > 20 else ""
+        raise PaymentDataError("\n".join(problems[:20]) + more)
+    return found
+
+
 def clean_name(name: str) -> str:
     text = " ".join(name.split())
     if not text:
@@ -74,4 +106,12 @@ def same_name(name: str) -> str:
     return " ".join(re.sub(r"[^\w\u0900-\u097f]+", " ", text).split())
 
 
-__all__ = ["Account", "Claim", "PaymentDataError", "clean_name", "same_name"]
+__all__ = [
+    "Account",
+    "Claim",
+    "PaymentDataError",
+    "clean_name",
+    "every_line",
+    "read_paise",
+    "same_name",
+]
