@@ -19,6 +19,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -307,13 +308,15 @@ def pinned_privatevault_server(
     monkeypatch: pytest.MonkeyPatch,
     *,
     organisation_id: str,
+    environment: Mapping[str, str] = MappingProxyType({}),
     **settings: Any,
 ) -> Iterator[PinnedServer]:
-    """The pinned server in this process. `settings` are those of `write_settings`."""
+    """The pinned server in this process. `settings` are those of `write_settings`, and
+    `environment` has more variables."""
     written = write_settings(tmp_path, organisation_id=organisation_id, **settings)
     for name in [name for name in os.environ if name.startswith("PV_")]:
         monkeypatch.delenv(name)
-    for name, value in written.environment.items():
+    for name, value in (dict(written.environment) | dict(environment)).items():
         monkeypatch.setenv(name, value)
 
     import agent_dna.api.server as server
