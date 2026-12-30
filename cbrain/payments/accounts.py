@@ -6,10 +6,12 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 _IFSC = re.compile(r"[A-Z]{4}0[A-Z0-9]{6}")
 _ACCOUNT = re.compile(r"[0-9]{9,18}")
 _AMOUNT = re.compile(r"([0-9]{1,13})(?:\.([0-9]{1,2}))?")
+_BILL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _POWER = re.compile(r"[0-9][0-9.]*E[+-]?[0-9]+", re.IGNORECASE)
 
 
@@ -51,6 +53,33 @@ class Claim:
     account: Account
     paise: int | None = None
     reference: str = ""
+    bill: str = ""  # its ID in the bill book, if the file names one
+
+
+@dataclass(frozen=True, slots=True)
+class Payment:
+    """One line of a file that names the bill it pays."""
+
+    bill: str
+    account: Account
+    paise: int
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "bill": self.bill,
+            "ifsc": self.account.ifsc,
+            "account": self.account.number,
+            "paise": self.paise,
+        }
+
+    @classmethod
+    def read(cls, raw: Any) -> Payment:
+        if set(raw) != {"bill", "ifsc", "account", "paise"}:
+            raise PaymentDataError("these are not the fields of a payment")
+        if type(raw["paise"]) is not int or raw["paise"] < 1:
+            raise PaymentDataError("paise is a whole number")
+        account = Account.read(raw["ifsc"], raw["account"])
+        return cls(read_bill_id(raw["bill"]), account, raw["paise"])
 
 
 def read_paise(text: str) -> int:
@@ -62,6 +91,14 @@ def read_paise(text: str) -> int:
     if amount == 0:
         raise PaymentDataError("the amount is zero")
     return amount
+
+
+def read_bill_id(text: str) -> str:
+    if _BILL_ID.fullmatch(text) is None:
+        raise PaymentDataError(
+            f"{text!a} is no bill ID: letters, digits and . _ : / - only"
+        )
+    return text
 
 
 def every_line[T](
@@ -109,9 +146,11 @@ def same_name(name: str) -> str:
 __all__ = [
     "Account",
     "Claim",
+    "Payment",
     "PaymentDataError",
     "clean_name",
     "every_line",
+    "read_bill_id",
     "read_paise",
     "same_name",
 ]

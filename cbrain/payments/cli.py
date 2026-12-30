@@ -3,6 +3,8 @@
     cbrain-payments check   CONFIG FILE       a payment file, before it is uploaded
     cbrain-payments tally   CONFIG            the vendors' accounts in Tally
     cbrain-payments bills   CONFIG [FILE]     what is owed, for the bill book
+    cbrain-payments not-paid CONFIG FILE      a file that never went to the bank
+    cbrain-payments not-paid CONFIG --bill ID one bill that the bank did not pay
     cbrain-payments run     CONFIG            do what was signed
     cbrain-payments restart CONFIG            after a stop: ask whether to go on
     cbrain-payments report  CONFIG --days 7   what it saw, and how often for nothing
@@ -44,10 +46,19 @@ from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees, visible
 from cbrain.execution.approval import ApprovalError, QuestionState, run_approved
 from cbrain.payments import company as company_file
-from cbrain.payments.accounts import Account, Claim, PaymentDataError
-from cbrain.payments.ask import NotAsked, ask, ask_restart, ask_two_bills, user
+from cbrain.payments.accounts import Account, Claim, Payment, PaymentDataError
+from cbrain.payments.ask import (
+    NotAsked,
+    ask,
+    ask_not_paid,
+    ask_restart,
+    ask_two_bills,
+    take_by_file,
+    user,
+)
 from cbrain.payments.bills import BillsClient, Waiting, read_bills
 from cbrain.payments.book import BookClient, Stop, write_list
+from cbrain.payments.by_file import TAKE, TAKEN
 from cbrain.payments.check import DAYS, Finding, Hint, Result, check
 from cbrain.payments.company import Company, Firm
 from cbrain.payments.findings import CLEAN, STOP, UNREADABLE, Findings
@@ -167,8 +178,13 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
     total = sum(claim.paise or 0 for claim in claims)
     print(f"{path.name}: {len(claims)} payments, {rupees(total, '')}, layout {layout}")
     seen = _compare(config, args, path.name, claims, digest)
+    bills = None
+    if claims[0].bill and (config.observe or not seen.stopped):
+        payments = [Payment(c.bill, c.account, c.paise or 0) for c in claims]
+        bills = path.name, payments
+        seen.stopped |= not _take_bills(config, args, digest, payments)
     if config.observe or not seen.stopped:
-        config.book.let_pass(digest, _sums(claims), config.observe)
+        config.book.let_pass(digest, _sums(claims), config.observe, bills)
     _keep(config, path.name, digest, STOP if seen.stopped else CLEAN, seen)
     if seen.halted:
         return _stop(config, "Nothing goes to the bank now.")
@@ -189,6 +205,68 @@ def check_file(config: Config, args: argparse.Namespace) -> int:
         _halted(config, stop)
         return _stop(config, "Nothing goes to the bank now.")
     print(f"\nEvery account is known. Upload this one: {ready}\nsha256 {digest}")
+    return 0
+
+
+def _take_bills(
+    config: Config, args: argparse.Namespace, digest: str, payments: list[Payment]
+) -> bool:
+    """Every payment's bill at PrivateVault, so that nobody else pays it. False if one
+    cannot be paid with this file. While the book says no to one, none is taken."""
+    until, told = time.monotonic() + args.wait * 60, ""
+    while True:
+        said = config.book.look(digest, payments)
+        against = [one for one in said if one != TAKEN and not one.startswith(TAKE)]
+        lines, waits = [], False
+        for payment, one in zip(payments, said, strict=True):
+            if one.startswith(f"{TAKE} "):
+                if against and not config.observe:
+                    continue
+                number = one.removeprefix(f"{TAKE} ")
+                one, asked = take_by_file(
+                    config.gateway, config.firm, payment, number, again=args.ask_again
+                )
+                waits |= asked
+            if one not in ("", TAKEN):
+                lines.append(f"  {payment.bill}, {rupees(payment.paise, '')}: {one}")
+        args.ask_again = False
+        if not lines:
+            print(f"  {len(payments)} bills, each paid with this file only")
+            return True
+        if (report := "\n".join(lines)) != told:
+            print(report, flush=True)
+            told = report
+        if not waits or time.monotonic() >= until:
+            return False
+        time.sleep(1)
+        run_approved(config.gateway.runtime, config.gateway.approvals)
+
+
+def not_paid(config: Config, args: argparse.Namespace) -> int:
+    """Somebody signs that a file, or one bill, was not paid. Then it can be paid."""
+    if (args.file is None) == (args.bill is None):
+        raise ConfigurationError("name a file, or a bill with --bill")
+    of = f"bill:{args.bill}"
+    if args.file:
+        content = Path(args.file).read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        of = f"file:{digest}"
+        _put_aside(config, f"-{digest[:12]}")  # or it is uploaded after the yes
+    signed = config.book.signed_for(of)
+    print(f"Not paid? {visible(signed['what'])}")
+    number = ask_not_paid(config.gateway, config.firm, signed, again=args.ask_again)
+    until, told = time.monotonic() + args.wait * 60, ""
+    while (state := config.gateway.approvals.question(number).state) in _ASKED:
+        if _ASKED[state] != told:
+            told = _ASKED[state]
+            print(f"  {told}", flush=True)
+        if state is QuestionState.REFUSED or time.monotonic() >= until:
+            return 1
+        time.sleep(1)
+        run_approved(config.gateway.runtime, config.gateway.approvals)
+    if state is not QuestionState.DONE:
+        raise PaymentDataError(f"it was not done: the question is {state.value}")
+    print("Signed. It can be paid again once PrivateVault has the sidecar's word.")
     return 0
 
 
@@ -287,11 +365,12 @@ def _halted(config: Config, stop: Stop) -> None:
     _put_aside(config)
 
 
-def _put_aside(config: Config) -> None:
+def _put_aside(config: Config, which: str = "") -> None:
     if config.observe:
         return
     aside = config.ready / "stopped"
-    for path in [path for path in config.ready.iterdir() if path.is_file()]:
+    ready = [path for path in config.ready.iterdir() if path.is_file()]
+    for path in [path for path in ready if path.stem.endswith(which)]:
         aside.mkdir(exist_ok=True)
         path.replace(aside / path.name)
         print(f"Put aside, not to be uploaded: {aside / path.name}", flush=True)
@@ -476,14 +555,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "tally", "bills", "restart"):
+    for name in ("check", "tally", "bills", "not-paid", "restart"):
         command = commands.add_parser(name)
         command.add_argument("config")
         if name == "check":
             command.add_argument("file")
             command.add_argument("--layout", help="for a file that has no header")
-        elif name == "bills":
+        elif name in ("bills", "not-paid"):
             command.add_argument("file", nargs="?")
+            if name == "not-paid":
+                command.add_argument("--bill", metavar="ID")
         elif name == "tally":
             command.add_argument("--save", help="write the accounts to a new CSV file")
         command.add_argument("--wait", type=int, default=0, metavar="MINUTES")
@@ -532,6 +613,7 @@ def _run(args: argparse.Namespace) -> int:
         "check": check_file,
         "tally": check_tally,
         "bills": enter_bills,
+        "not-paid": not_paid,
         "report": tell,
         "restart": restart,
     }

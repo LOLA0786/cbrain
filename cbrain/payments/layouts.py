@@ -21,6 +21,7 @@ from cbrain.payments.accounts import (
     PaymentDataError,
     clean_name,
     every_line,
+    read_bill_id,
     read_paise,
 )
 
@@ -78,7 +79,7 @@ class Layout:
             value["fields"],
             f"{name}.fields",
             needed=_FIELDS,
-            optional=("reference", "date"),
+            optional=("reference", "date", "bill"),
         )
         fixed = value.get("fixed", {})
         unused = value.get("unused", [])
@@ -181,6 +182,7 @@ class Layout:
             account=Account.read(value["ifsc"], value["account"]),
             paise=read_paise(value["amount"]),
             reference=value.get("reference", "").strip(),
+            bill=read_bill_id(value["bill"].strip()) if "bill" in value else "",
         )
 
 

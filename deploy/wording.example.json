@@ -193,6 +193,43 @@
     "main": ["this_bill", "looks_like", "to_pay_paise", "firm_name", "entered_by", "entered_at"],
     "forms": {"to_pay_paise": "rupees"}
   },
+  "payments.not_paid.*": {
+    "en": {
+      "ask": "Is it certain that this was not paid?",
+      "yes": "Yes, it was not paid",
+      "no": "No, or I am not sure",
+      "note": "Look at the bank's statement first. After a yes it can be paid again."
+    },
+    "labels": {
+      "what": { "en": "What" },
+      "to_pay_paise": { "en": "Amount" },
+      "bills": { "en": "Bill IDs" },
+      "firm_name": { "en": "Company" },
+      "checked_by": { "en": "Asked by" },
+      "of": { "en": "File or bill" },
+      "firm": { "en": "Company code" }
+    },
+    "main": ["what", "to_pay_paise", "firm_name", "checked_by"],
+    "forms": {"to_pay_paise": "rupees"}
+  },
+  "payments.by_file.*": {
+    "en": {
+      "ask": "Pay bill {bill} with a file for net banking?",
+      "yes": "Yes, pay it",
+      "no": "No, do not pay it"
+    },
+    "labels": {
+      "bill": { "en": "Bill ID" },
+      "paise": { "en": "To be paid" },
+      "account": { "en": "Account" },
+      "ifsc": { "en": "IFSC" },
+      "firm_name": { "en": "Company" },
+      "checked_by": { "en": "Checked by" },
+      "firm": { "en": "Company code" }
+    },
+    "main": ["bill", "paise", "account", "ifsc", "firm_name"],
+    "forms": {"paise": "rupees"}
+  },
   "payments.restart": {
     "hinglish": {
       "ask": "Payments dobara chalu karein?",

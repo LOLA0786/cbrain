@@ -112,6 +112,8 @@ def company(pin: str) -> dict[str, Any]:
 class PaymentsWorld(World):
     """`World`, with the vendor book in the place of the accounts."""
 
+    company_more: Mapping[str, Any] = {}
+
     def __init__(
         self,
         folder: Path,
@@ -142,7 +144,8 @@ class PaymentsWorld(World):
                 peer_identity_from_der_certificate(
                     book.public_bytes(serialization.Encoding.DER)
                 )
-            ),
+            )
+            | self.company_more,
         )
         # What an operator does: PrivateVault reads what the company file says.
         rules = folder / "privatevault"
@@ -166,6 +169,8 @@ class PaymentsWorld(World):
                     "POST /v1/accounts",
                     "POST /v1/restart",
                     "POST /v1/two-bills",
+                    "POST /v1/by-file",
+                    "POST /v1/not-paid",
                 ],
                 "credential": {
                     "audience": "vendor-book",

@@ -30,14 +30,20 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from cbrain.payments.accounts import Account, Claim, PaymentDataError, clean_name
+from cbrain.payments.accounts import (
+    Account,
+    Claim,
+    Payment,
+    PaymentDataError,
+    clean_name,
+)
 from cbrain.payments.check import DAYS, Vendor, vendor_id_for
 
 if TYPE_CHECKING:
@@ -126,11 +132,18 @@ class Book:
         return [_vendor(key, *entry, went) for key, entry in found.items()]
 
     def let_pass(
-        self, firm: str, file: str, sums: Mapping[Account, int], *, observe: bool
+        self,
+        firm: str,
+        file: str,
+        sums: Mapping[Account, int],
+        *,
+        observe: bool,
+        bills: tuple[str, Sequence[Payment]] | None = None,
     ) -> None:
         """Count a file, once however often it comes, before it may go to the bank. The
         limits are looked at again under one lock: another file may have used them up
-        since the check has asked. Observing, it only counts."""
+        since the check has asked. Observing, it only counts. `bills` are the file's
+        name and its payments, if it says which bills they pay."""
         with self._change() as db:
             if not observe:
                 self._require_running(db)
@@ -147,6 +160,12 @@ class Book:
                     raise PaymentDataError(
                         f"{account}: its limit was used up meanwhile. Check again"
                     )
+            if bills is not None:
+                from cbrain.payments.by_file import let_pass
+
+                name, payments = bills
+                at = self._clock()
+                let_pass(db, firm, file, name, payments, at=at, observe=observe)
             db.execute(
                 "DELETE FROM passed WHERE firm=? AND (file=? OR at<=?)",
                 (firm, file, self._clock() - DAYS * 86400),
@@ -384,11 +403,11 @@ def create_app(
         if (raw := await body_of(request, MAX_FILE)) is None:
             return JSONResponse({"error": "too much"}, status_code=413)
         try:
-            firm, file, sums, observe = _file_from(json.loads(raw))
+            firm, file, sums, observe, named = _file_from(json.loads(raw))
         except (ValueError, KeyError, TypeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         try:
-            book.let_pass(firm, file, sums, observe=observe)
+            book.let_pass(firm, file, sums, observe=observe, bills=named)
         except PaymentDataError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         return JSONResponse({"passed": True})
@@ -471,14 +490,20 @@ def create_app(
 
     more = []
     if bills is not None:
-        from cbrain.payments.bills import routes
+        from cbrain.payments import bills as of_bills
+        from cbrain.payments import by_file as of_files
 
-        more = routes(
+        more = of_bills.routes(
             bills,
             allowed,
             write_token=write_token,
             bills_token=bills_token,
             ask_bills_token=ask_bills_token,
+        ) + of_files.routes(
+            of_files.ByFile(bills.path),
+            allowed,
+            read_token=read_token,
+            write_token=write_token,
         )
     return Starlette(
         routes=[
@@ -506,8 +531,11 @@ async def body_of(request: Any, most: int) -> bytes | None:
     return bytes(raw)
 
 
-def _file_from(body: Any) -> tuple[str, str, dict[Account, int], bool]:
-    if not isinstance(body, dict) or set(body) != {"firm", "file", "observe", "sums"}:
+def _file_from(
+    body: Any,
+) -> tuple[str, str, dict[Account, int], bool, tuple[str, list[Payment]] | None]:
+    needed = {"firm", "file", "observe", "sums"}
+    if not isinstance(body, dict) or not needed <= set(body) <= {*needed, "bills"}:
         raise PaymentDataError("these are not the fields of a file")
     firm, file, observe = body["firm"], body["file"], body["observe"]
     if not isinstance(firm, str) or not firm or type(observe) is not bool:
@@ -522,7 +550,16 @@ def _file_from(body: Any) -> tuple[str, str, dict[Account, int], bool]:
         sums[account] = paise
     if not sums:
         raise PaymentDataError("a file without payments")
-    return firm, file, sums, observe
+    if "bills" not in body:
+        return firm, file, sums, observe, None
+    named = body["bills"]
+    payments = [Payment.read(raw) for raw in named["payments"]]
+    together: dict[Account, int] = {}
+    for payment in payments:
+        together[payment.account] = together.get(payment.account, 0) + payment.paise
+    if together != sums:
+        raise PaymentDataError("the bills do not come to the sums")
+    return firm, file, sums, observe, (clean_name(named["name"]), payments)
 
 
 def _question_from(body: Any) -> tuple[str, Account | None, int | None, bool]:
@@ -616,9 +653,15 @@ class BookClient(StopLine):
         super().__init__(address, token=token, ca_file=ca_file)
         self._firm = firm
 
-    def let_pass(self, file: str, sums: Mapping[Account, int], observe: bool) -> None:
+    def let_pass(
+        self,
+        file: str,
+        sums: Mapping[Account, int],
+        observe: bool,
+        bills: tuple[str, Sequence[Payment]] | None = None,
+    ) -> None:
         """Nothing goes to the bank that the book has not counted."""
-        body = {
+        body: dict[str, Any] = {
             "firm": self._firm,
             "file": file,
             "observe": observe,
@@ -627,6 +670,9 @@ class BookClient(StopLine):
                 for account, paise in sums.items()
             ],
         }
+        if bills is not None:
+            name, payments = bills
+            body["bills"] = {"name": name, "payments": [p.as_json() for p in payments]}
         try:
             answer = self._call("/v1/passed", body)
         except urllib.error.HTTPError as exc:
@@ -641,6 +687,36 @@ class BookClient(StopLine):
             raise silent(exc) from exc
         if answer != {"passed": True}:
             raise PaymentDataError("the vendor book did not count this file")
+
+    def look(self, file: str, payments: Sequence[Payment]) -> list[str]:
+        """What the book says about each payment's bill (`by_file.py`)."""
+        path = f"/v1/firms/{quote(self._firm, safe='')}/files/{file}/bills"
+        try:
+            said = self._call(path, {"payments": [p.as_json() for p in payments]})[
+                "said"
+            ]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise silent(exc) from exc
+        if len(said) != len(payments) or not all(isinstance(one, str) for one in said):
+            raise PaymentDataError("the vendor book did not look at each bill")
+        return list(said)
+
+    def signed_for(self, of: str) -> dict[str, Any]:
+        """What somebody has to sign when this was not paid."""
+        path = f"/v1/firms/{quote(self._firm, safe='')}/not-paid?of={quote(of)}"
+        from cbrain.payments.by_file import NOT_PAID
+
+        try:
+            said = self._call(path)
+            return {name: said[name] for name in NOT_PAID}
+        except urllib.error.HTTPError as exc:
+            with exc:
+                why = exc.read(MAX_BODY).decode("utf-8", "replace")
+            if exc.code == 409:
+                raise PaymentDataError(json.loads(why)["error"]) from exc
+            raise silent(exc) from exc
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise silent(exc) from exc
 
     def vendors(self, file: str = "") -> list[Vendor]:
         path = f"/v1/vendors?firm={quote(self._firm, safe='')}&file={quote(file)}"

@@ -38,7 +38,10 @@ when PrivateVault was started from an old backup, and it signs what became of a 
 "receiver": {"ledger": "/var/lib/cbrain/receiver.db", "key_id": "sidecar-1", "key": "/run/keys/receipts.key"}
 ```
 
-and at the target that pays, `"pays_bills": ["POST /v1/transfers"]`. The key is one more seed
+and at the target that pays, `"pays_bills": ["POST /v1/transfers"]`. At `vendor-book` it is
+`"pays_bills": ["POST /v1/by-file"], "not_paid": "POST /v1/not-paid"`: with the second one a
+person says that a bill was not paid, and the sidecar takes that only with an approval in the
+permit, and only for bills whose end it does not know. The key is one more seed
 file, of its own: it must not be in the trust bundle. `--check` prints its public half. That
 goes into PrivateVault's `PV_BILL_BOOK_FILE`, under the `audience` of each target that pays:
 
@@ -89,7 +92,6 @@ kill in the middle.
   sidecar is the deployment's work; see `docs/sidecar-isolation.md`.
 - One sidecar per `used_permits` file, and per `ledger`. Several at once are not supported
   here.
-- When nobody knows whether a bill was paid, nothing here lets a person say so yet.
 - No real accounting, payment or bank system was connected.
 - If the gateway gives up before the target has answered, the result is
   `INDETERMINATE`. Give `HTTPSidecarRPC` a longer timeout than

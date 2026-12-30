@@ -86,7 +86,7 @@ def test_a_bill_is_told_as_the_books_have_it(bills):
     # The first time that PrivateVault heard it is kept.
     first, bills._clock.now = bills._clock.now, bills._clock.now + 60
     bills.ask("steel", "BILL-2")
-    with sqlite3.connect(bills._path) as db:
+    with sqlite3.connect(bills.path) as db:
         told = db.execute("SELECT bill, told_at FROM bills ORDER BY seq").fetchall()
     assert told == [("BILL-1", None), ("BILL-2", first)]
     for other in ("bill-1", "BILL-1 ", "BILL-01", "1"):
@@ -169,12 +169,19 @@ def test_a_vendor_that_has_moved_to_another_account_waits_too(bills):
 def test_each_firm_has_its_own_bills(bills, tmp_path):
     book = Book(tmp_path / "book.db")
     book.learn("exports", [Claim("", "Gupta Traders", GUPTA)])
+    with pytest.raises(LookupError, match="no bills of any firm"):
+        bills.ask(None, "BILL-1")
     write(bills, bill())
-    bills.write("exports", [bill("BILL-2"), bill(paise=7)], by="ravi")
+    bills.write("exports", [bill("BILL-2"), bill("BILL-3", paise=7)], by="ravi")
     assert bills.waiting("steel") == []
-    assert [w.signed["bill"] for w in bills.waiting("exports")] == ["BILL-1"]
-    said = bills.ask("steel", "BILL-1")
-    assert said["minor_units"] == 4500000 and bills.ask("steel", "BILL-2") is None
+    assert [w.signed["bill"] for w in bills.waiting("exports")] == ["BILL-3"]
+    assert bills.ask("steel", "BILL-2") is None
+    # One PrivateVault for both firms knows a bill by its ID alone.
+    assert bills.ask(None, "BILL-2")["payable"] and bills.ask(None, "BILL-1")["payable"]
+    assert bills.ask(None, "BILL-9") is None
+    with pytest.raises(PaymentDataError, match="BILL-1 is a bill of steel"):
+        bills.write("exports", [bill("BILL-4", "X"), bill(paise=7)], by="ravi")
+    assert bills.ask(None, "BILL-4") is None
 
 
 @pytest.mark.parametrize(
@@ -566,6 +573,8 @@ def test_what_is_no_question_gets_no_answer(call, bills):
     assert (unknown.status_code, unknown.json()["bill"]) == (200, None)
     elsewhere = HERE.replace("steel", "exports")
     assert call("POST", elsewhere, ASK_BILLS, QUESTION).status_code == 404
+    assert call("POST", "/v1/bills", ASK_BILLS, QUESTION).json() == answer
+    assert call("POST", "/v1/bills", BILLS, QUESTION).status_code == 401
     for wrong in (
         {},
         [],

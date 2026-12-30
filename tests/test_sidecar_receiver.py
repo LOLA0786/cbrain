@@ -207,6 +207,7 @@ def receiver(world, tmp_path):
                 targets=[
                     PayingTarget("bank", "bank", frozenset({"POST /v1/transfers"})),
                     PayingTarget("other", "other"),
+                    PayingTarget("book", "book", not_paid="POST /v1/not-paid"),
                 ],
                 **more,
             )
@@ -276,6 +277,49 @@ def test_a_ledger_from_a_backup_does_not_say_never(receiver):
     assert here.word(here.permit(**past)) == "LEDGER_RESTORED"
 
 
+NOBODY = {"approval_artifact_digest": None}
+SIGNED = {"approval_artifact_digest": "sha256:" + "a" * 64}
+NO_BILL = "sha256:" + "0" * 64
+
+
+def not_paid(here: Any, bills: Any, **more: Any) -> Any:
+    return here.permit(
+        "book",
+        operation="POST /v1/not-paid",
+        body={"bills": bills},
+        bill=NO_BILL,
+        **more,
+    )
+
+
+def test_not_paid_is_what_a_person_has_signed_about_an_open_bill(receiver):
+    here = receiver()
+    paid = here.permit()
+    with pytest.raises(ReceiverRefused, match="BILL_NOT_OPEN"):
+        here.admit(not_paid(here, ["BILL-1"], **SIGNED))
+    here.admit(paid).ended(None)
+    for wrong, says in (
+        (not_paid(here, ["BILL-1"], **NOBODY), "NOBODY_HAS_SIGNED"),
+        (not_paid(here, ["BILL-1"], approval_artifact_digest=NO_BILL), "NOBODY_HAS"),
+        (not_paid(here, [], **SIGNED), "NO_BILLS_NAMED"),
+        (not_paid(here, "BILL-1", **SIGNED), "NO_BILLS_NAMED"),
+        (not_paid(here, ["BILL-1", "BILL-2"], **SIGNED), "BILL_NOT_OPEN"),
+    ):
+        with pytest.raises(ReceiverRefused, match=says):
+            here.admit(wrong)
+    here.admit(not_paid(here, ["BILL-1"], **SIGNED)).ended(409)
+    assert here.word(paid) == "INDETERMINATE"
+    signed = {"approval_artifact_digest": "sha256:" + "b" * 64}
+    here.admit(not_paid(here, ["BILL-1"], **signed)).ended(200)
+    assert here.word(paid) == "RECEIVER_NOT_EXECUTED"
+    here.admit(here.permit()).ended(200)
+    # The bank has said yes to this one.
+    with pytest.raises(ReceiverRefused, match="BILL_NOT_OPEN"):
+        here.admit(
+            not_paid(here, ["BILL-1"], approval_artifact_digest=NO_BILL[:-1] + "c")
+        )
+
+
 # ----------------------------------------------------------------- the configuration
 
 
@@ -308,11 +352,18 @@ def test_the_check_says_which_key_privatevault_needs(world, checked):
 @pytest.mark.parametrize(
     ("change", "complaint"),
     [
-        (lambda c: c.pop("receiver"), "pays_bills needs receiver"),
-        (lambda c: c["targets"][1].pop("pays_bills"), "no target has pays_bills"),
+        (lambda c: c.pop("receiver"), "pays_bills or not_paid needs receiver"),
+        (
+            lambda c: [target.pop("pays_bills") for target in c["targets"]],
+            "no target has pays_bills",
+        ),
+        (
+            lambda c: c["targets"][0].update(not_paid="POST /v1/other"),
+            "not_paid has another operation",
+        ),
         (
             lambda c: c["targets"][1].update(pays_bills=["POST /v1/other"]),
-            "pays_bills has another operation",
+            "pays_bills or not_paid has another operation",
         ),
         (lambda c: c["receiver"].update(key=c["witness"]["key"]), "independent key"),
         (lambda c: c["receiver"].update(restored_at="yesterday"), "is like 2026-12-30"),
