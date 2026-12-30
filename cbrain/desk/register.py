@@ -244,7 +244,7 @@ def _row(paper: Mapping[str, Any]) -> dict[str, str]:
         "new_account": account,
         "account_until_now": said.get("old_account", ""),
         "approved_up_to": signed.get("up_to_paise", ""),
-        "to_be_paid": said.get("to_be_paid", ""),
+        "to_be_paid": said.get("to_be_paid", signed.get("to_pay_paise", "")),
         "paid_in_30_days_before": said.get("went_before", ""),
         "warnings": "; ".join(_warned(request["action"], seen)),
         "question": seen["ask"],

@@ -14,6 +14,8 @@ signatures that PrivateVault wants to see.
 Payments that an agent sends to an API come in no file. PrivateVault asks here about
 each of them, as its payment guard (docs/GUARDS.md there). Its token asks and does
 nothing else: it cannot list the vendors.
+
+The same server keeps the bills (`bills.py`), with two more tokens.
 """
 
 from __future__ import annotations
@@ -29,14 +31,17 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from cbrain.payments.accounts import Account, Claim, PaymentDataError, clean_name
 from cbrain.payments.check import DAYS, Vendor, vendor_id_for
+
+if TYPE_CHECKING:
+    from cbrain.payments.bills import Bills
 
 MAX_BODY = 8 * 1024
 MAX_FILE = 16 * 1024 * 1024
@@ -170,7 +175,7 @@ class Book:
         with self._change() as db:
             if not db.execute("SELECT 1 FROM vendors WHERE firm=?", (firm,)).fetchone():
                 raise LookupError(f"the book has no vendors of {firm}")
-            said = [STOPPED] if self._stopped(db) is not None else []
+            said = [STOPPED] if stop_that_holds(db) is not None else []
             if account is None:
                 return [*said, NOT_KNOWN]
             place = (firm, account.ifsc, account.number)
@@ -254,29 +259,21 @@ class Book:
 
     def stopped(self) -> Stop | None:
         with self._change() as db:
-            return self._stopped(db)
+            return stop_that_holds(db)
 
     def restart(self, stop_id: str) -> None:
         """What was signed is the end of this stop. If somebody has stopped everything
         once more since, that one stays."""
         with self._change() as db:
-            now = self._stopped(db)
+            now = stop_that_holds(db)
             if now is None or now.id != stop_id:
                 raise PaymentDataError("this is not the stop that holds")
             db.execute(
                 "UPDATE stops SET ended_at=? WHERE ended_at IS NULL", (self._clock(),)
             )
 
-    @staticmethod
-    def _stopped(db: sqlite3.Connection) -> Stop | None:
-        row = db.execute(
-            "SELECT id, by, at FROM stops WHERE ended_at IS NULL"
-            " ORDER BY rowid DESC LIMIT 1"
-        ).fetchone()
-        return None if row is None else Stop(*row)
-
     def _require_running(self, db: sqlite3.Connection) -> None:
-        if (stop := self._stopped(db)) is not None:
+        if (stop := stop_that_holds(db)) is not None:
             raise PaymentDataError(f"everything is stopped, by {stop.by}")
 
     def _add(
@@ -316,19 +313,30 @@ class Book:
         )
         return True
 
-    @contextmanager
-    def _change(self) -> Iterator[sqlite3.Connection]:
-        with closing(
-            sqlite3.connect(self._path, isolation_level=None, timeout=5.0)
-        ) as db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                yield db
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
-            db.execute("COMMIT")
+    def _change(self) -> AbstractContextManager[sqlite3.Connection]:
+        return locked(self._path)
+
+
+@contextmanager
+def locked(path: Path) -> Iterator[sqlite3.Connection]:
+    """All of it or nothing, and nobody else in between."""
+    with closing(sqlite3.connect(path, isolation_level=None, timeout=5.0)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            yield db
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        db.execute("COMMIT")
+
+
+def stop_that_holds(db: sqlite3.Connection) -> Stop | None:
+    row = db.execute(
+        "SELECT id, by, at FROM stops WHERE ended_at IS NULL"
+        " ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    return None if row is None else Stop(*row)
 
 
 def _asked(question: str) -> str:
@@ -343,18 +351,23 @@ def create_app(
     write_token: str,
     stop_token: str | None = None,
     ask_token: str | None = None,
+    bills: Bills | None = None,
+    bills_token: str | None = None,
+    ask_bills_token: str | None = None,
 ) -> Any:
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    given_tokens = (read_token, write_token, stop_token, ask_token)
-    tokens = [token for token in given_tokens if token]
+    readers = (read_token, stop_token, ask_token, ask_bills_token)
+    tokens = [token for token in (*readers, write_token, bills_token) if token]
     if min(map(len, tokens)) < 32 or len(set(tokens)) != len(tokens):
         raise ValueError("the tokens must differ, and have 32 characters or more")
 
-    def allowed(request: Request, token: str) -> bool:
+    def allowed(request: Request, token: str | None) -> bool:
+        if not token:
+            return False
         given = request.headers.get("authorization", "").encode("utf-8", "replace")
         return hmac.compare_digest(given, f"Bearer {token}".encode())
 
@@ -368,7 +381,7 @@ def create_app(
     async def let_pass(request: Request) -> Response:
         if not allowed(request, read_token):
             return JSONResponse({"error": "token"}, status_code=401)
-        if (raw := await _body(request, MAX_FILE)) is None:
+        if (raw := await body_of(request, MAX_FILE)) is None:
             return JSONResponse({"error": "too much"}, status_code=413)
         try:
             firm, file, sums, observe = _file_from(json.loads(raw))
@@ -383,7 +396,7 @@ def create_app(
     async def accept(request: Request) -> Response:
         if not allowed(request, write_token):
             return JSONResponse({"error": "token"}, status_code=401)
-        if (raw := await _body(request, MAX_BODY)) is None:
+        if (raw := await body_of(request, MAX_BODY)) is None:
             return JSONResponse({"error": "too much"}, status_code=413)
         try:
             body = json.loads(raw)
@@ -406,19 +419,16 @@ def create_app(
         return JSONResponse({"added": added})
 
     async def stopped(request: Request) -> Response:
-        if not (
-            allowed(request, read_token)
-            or (stop_token and allowed(request, stop_token))
-        ):
+        if not (allowed(request, read_token) or allowed(request, stop_token)):
             return JSONResponse({"error": "token"}, status_code=401)
         stop = book.stopped()
         return JSONResponse({"stopped": asdict(stop) if stop else None})
 
     async def stop(request: Request) -> Response:
-        if not stop_token or not allowed(request, stop_token):
+        if not allowed(request, stop_token):
             return JSONResponse({"error": "token"}, status_code=401)
         try:
-            body = json.loads(await _body(request, MAX_BODY) or b"")
+            body = json.loads(await body_of(request, MAX_BODY) or b"")
             stop_id = _stop_id(body["id"])
             book.stop(stop_id, clean_name(body["by"]))
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -429,7 +439,7 @@ def create_app(
         if not allowed(request, write_token):
             return JSONResponse({"error": "token"}, status_code=401)
         try:
-            body = json.loads(await _body(request, MAX_BODY) or b"")
+            body = json.loads(await body_of(request, MAX_BODY) or b"")
             if set(body) != {"stop"}:
                 raise PaymentDataError("this is not the end of a stop")
             book.restart(_stop_id(body["stop"]))
@@ -438,11 +448,11 @@ def create_app(
         return JSONResponse({"restarted": True})
 
     async def ask(request: Request) -> Response:
-        if not ask_token or not allowed(request, ask_token):
+        if not allowed(request, ask_token):
             return JSONResponse({"error": "token"}, status_code=401)
         try:
             question, account, paise, count = _question_from(
-                json.loads(await _body(request, MAX_BODY) or b"")
+                json.loads(await body_of(request, MAX_BODY) or b"")
             )
         except (ValueError, KeyError, TypeError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
@@ -454,11 +464,22 @@ def create_app(
         return JSONResponse({"spec": ANSWER, "question": question, "codes": codes})
 
     async def take_back(request: Request) -> Response:
-        if not ask_token or not allowed(request, ask_token):
+        if not allowed(request, ask_token):
             return JSONResponse({"error": "token"}, status_code=401)
         book.take_back(request.path_params["firm"], request.path_params["question"])
         return JSONResponse({"taken_back": True})
 
+    more = []
+    if bills is not None:
+        from cbrain.payments.bills import routes
+
+        more = routes(
+            bills,
+            allowed,
+            write_token=write_token,
+            bills_token=bills_token,
+            ask_bills_token=ask_bills_token,
+        )
     return Starlette(
         routes=[
             Route("/v1/vendors", vendors, methods=["GET"]),
@@ -471,11 +492,12 @@ def create_app(
             Route(
                 "/v1/firms/{firm}/payments/{question}", take_back, methods=["DELETE"]
             ),
+            *more,
         ]
     )
 
 
-async def _body(request: Any, most: int) -> bytes | None:
+async def body_of(request: Any, most: int) -> bytes | None:
     raw = bytearray()
     async for chunk in request.stream():
         raw += chunk
@@ -537,8 +559,8 @@ def _stop_id(value: object) -> str:
     return value
 
 
-class StopLine:
-    """The desk's side: it can stop everything, and see how it stands."""
+class Line:
+    """A connection to the book. What it can do goes by its token."""
 
     def __init__(self, address: str, *, token: str, ca_file: str | None = None) -> None:
         if not address.startswith("https://"):
@@ -547,11 +569,12 @@ class StopLine:
         self._address = address.rstrip("/")
         self._tls = ssl.create_default_context(cafile=ca_file)
 
-    def _call(self, path: str, body: object = None) -> Any:
+    def _call(self, path: str, body: object = None, method: str | None = None) -> Any:
         request = urllib.request.Request(
             f"{self._address}{path}",
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {self._token}"},
+            method=method,
         )
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
@@ -560,11 +583,15 @@ class StopLine:
         with opener.open(request, timeout=10) as response:
             return json.loads(response.read(MAX_ANSWER + 1))
 
+
+class StopLine(Line):
+    """The desk's side: it can stop everything, and see how it stands."""
+
     def stop(self, stop_id: str, by: str) -> None:
         try:
             answer = self._call("/v1/stop", {"id": stop_id, "by": by})
         except (OSError, ValueError) as exc:
-            raise _silent(exc) from exc
+            raise silent(exc) from exc
         if answer != {"stopped": True}:
             raise PaymentDataError("the vendor book did not stop")
 
@@ -573,10 +600,10 @@ class StopLine:
             found = self._call("/v1/stop")["stopped"]
             return None if found is None else Stop(**found)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise _silent(exc) from exc
+            raise silent(exc) from exc
 
 
-def _silent(exc: Exception) -> PaymentDataError:
+def silent(exc: Exception) -> PaymentDataError:
     return PaymentDataError(f"the vendor book does not answer: {type(exc).__name__}")
 
 
@@ -611,7 +638,7 @@ class BookClient(StopLine):
                 f"the vendor book did not count this file: {exc.code}"
             ) from exc
         except (OSError, ValueError) as exc:
-            raise _silent(exc) from exc
+            raise silent(exc) from exc
         if answer != {"passed": True}:
             raise PaymentDataError("the vendor book did not count this file")
 
@@ -620,7 +647,7 @@ class BookClient(StopLine):
         try:
             found = [from_json(value) for value in self._call(path)["vendors"]]
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise _silent(exc) from exc
+            raise silent(exc) from exc
         if not found:
             raise PaymentDataError(
                 f"the vendor book is empty for {self._firm}. Let it learn first"

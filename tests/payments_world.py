@@ -37,6 +37,7 @@ SigningKey = pytest.importorskip("nacl.signing").SigningKey
 ROOT = Path(__file__).resolve().parents[1]
 READ, WRITE, STOP = "read-" + "r" * 32, "write-" + "w" * 32, "stop-" + "s" * 32
 ASK = "ask-" + "a" * 32
+BILLS, ASK_BILLS = "bills-" + "b" * 32, "ask-bills-" + "q" * 32
 KNOWN = {
     "Gupta Traders": Account("HDFC0001234", "50100011112222"),
     "Verma Steel": Account("SBIN0004321", "000405060708"),
@@ -161,7 +162,11 @@ class PaymentsWorld(World):
                 "destination": "vendor-book",
                 "host": "localhost",
                 "port": self.ports["book"],
-                "operations": ["POST /v1/accounts", "POST /v1/restart"],
+                "operations": [
+                    "POST /v1/accounts",
+                    "POST /v1/restart",
+                    "POST /v1/two-bills",
+                ],
                 "credential": {
                     "audience": "vendor-book",
                     "environment_variable": "VENDOR_BOOK_WRITE_TOKEN",
@@ -296,6 +301,7 @@ class PaymentsWorld(World):
         return {
             "PV_API_KEY": self.settings.api_keys[AGENT],
             "VENDOR_BOOK_READ_TOKEN": READ,
+            "VENDOR_BOOK_BILLS_TOKEN": BILLS,
         }
 
     def sidecar(self) -> Any:
@@ -318,6 +324,8 @@ class PaymentsWorld(World):
                 "VENDOR_BOOK_WRITE_TOKEN": WRITE,
                 "VENDOR_BOOK_STOP_TOKEN": STOP,
                 "VENDOR_BOOK_ASK_TOKEN": ASK,
+                "VENDOR_BOOK_BILLS_TOKEN": BILLS,
+                "VENDOR_BOOK_ASK_BILLS_TOKEN": ASK_BILLS,
             },
             self.folder / "book.log",
         ):
@@ -330,6 +338,8 @@ class PaymentsWorld(World):
 __all__ = [
     "ACCOUNTS",
     "ASK",
+    "ASK_BILLS",
+    "BILLS",
     "CFO",
     "KNOWN",
     "OWNER",

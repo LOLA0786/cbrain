@@ -9,9 +9,18 @@ from cbrain.contracts import ActionIntent
 from cbrain.deploy.gateway import Gateway
 from cbrain.desk.wording import rupees
 from cbrain.execution.approval import ApprovalError, QuestionState
+from cbrain.payments.bills import Waiting
 from cbrain.payments.book import Stop
 from cbrain.payments.check import Finding, Result, vendor_id_for
-from cbrain.payments.company import ACCOUNT, LIMIT, RESTART, VENDOR, Firm, capability
+from cbrain.payments.company import (
+    ACCOUNT,
+    LIMIT,
+    RESTART,
+    TWO_BILLS,
+    VENDOR,
+    Firm,
+    capability,
+)
 
 _KINDS = {Finding.CHANGED: ACCOUNT, Finding.NEW: VENDOR, Finding.ABOVE: LIMIT}
 
@@ -60,7 +69,7 @@ def ask(
         "firm_name": firm.name,
         "found_in": ", ".join(filter(None, (source, claim.where)))
         + (f", {result.count} payments" if result.count > 1 else ""),
-        "checked_by": _user(),
+        "checked_by": user(),
     }
     if plant:
         evidence["plant"] = plant
@@ -100,20 +109,46 @@ def ask(
     return request_id, _put(gateway, intent)
 
 
+def ask_two_bills(
+    gateway: Gateway, firm: Firm, bill: Waiting, *, again: bool
+) -> QuestionState:
+    """Whether this bill is another one than those it looks like. What is asked and
+    signed are the book's own words, and it takes the yes for exactly these."""
+    paise = bill.signed["to_pay_paise"]
+    if (step := firm.step_for(paise)) is None:
+        raise NotAsked(f"nobody at {firm.name} may approve {rupees(paise, '')}")
+    action = capability(TWO_BILLS, firm.key, step)
+    what = f"{action} {bill.signed['this_bill']} {bill.signed['looks_like']}"
+    request_id, state = _question(gateway, what, again=again)
+    if state is not None:
+        return state
+    intent = gateway.intent(
+        action,
+        request_id,
+        arguments={"firm": firm.key, **bill.signed},
+        evidence={
+            "firm_name": firm.name,
+            "entered_by": bill.by,
+            "entered_at": _when(bill.at),
+            "checked_by": user(),
+        },
+    )
+    return _put(gateway, intent)
+
+
 def ask_restart(gateway: Gateway, stop: Stop, *, again: bool) -> QuestionState:
     """Whether to go on. A yes is for this stop only."""
     request_id, state = _question(gateway, f"{RESTART} {stop.id}", again=again)
     if state is not None:
         return state
-    when = datetime.fromtimestamp(stop.at).astimezone().strftime("%d-%m-%Y %H:%M")
     intent = gateway.intent(
         RESTART,
         request_id,
         arguments={"stop": stop.id},
         evidence={
             "stopped_by": stop.by,
-            "stopped_at": when,
-            "checked_by": _user(),
+            "stopped_at": _when(stop.at),
+            "checked_by": user(),
         },
     )
     return _put(gateway, intent)
@@ -138,7 +173,11 @@ def _question(
     return gateway.approvals.number_for("accept", what, again=again)
 
 
-def _user() -> str:
+def _when(at: float) -> str:
+    return datetime.fromtimestamp(at).astimezone().strftime("%d-%m-%Y %H:%M")
+
+
+def user() -> str:
     """The login that ran the check, for the record."""
     try:
         return getpass.getuser()
@@ -150,4 +189,4 @@ def _nothing_here(_: object) -> None:
     raise ApprovalError("the vendor book is behind the sidecar only")
 
 
-__all__ = ["NotAsked", "ask", "ask_restart"]
+__all__ = ["NotAsked", "ask", "ask_restart", "ask_two_bills", "user"]

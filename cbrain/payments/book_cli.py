@@ -4,7 +4,8 @@ cbrain-vendor-book learn CONFIG FIRM LIST.csv   the first list, read by a person
 cbrain-vendor-book show  CONFIG FIRM            what stands in it
 cbrain-vendor-book forget CONFIG FIRM IFSC ACCOUNT   take a wrong account out
 cbrain-vendor-book stop  CONFIG "Your Name"     stop everything, if the phones cannot
-cbrain-vendor-book serve CONFIG                 the check reads, the sidecar writes
+cbrain-vendor-book serve CONFIG                 the check reads, the sidecar writes,
+                                                and the office writes bills
 """
 
 from __future__ import annotations
@@ -16,10 +17,12 @@ import sys
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 from cbrain.deploy import strict
 from cbrain.deploy.config import ConfigurationError
 from cbrain.payments.accounts import Account, Claim, clean_name
+from cbrain.payments.bills import Bills
 from cbrain.payments.book import Book, create_app, read_list, write_list
 
 
@@ -57,7 +60,10 @@ def _run(args: argparse.Namespace) -> None:
         "config",
         needed=("listen", "tls", "database")
         + ("read_token_environment_variable", "write_token_environment_variable"),
-        optional=("stop_token_environment_variable", "ask_token_environment_variable"),
+        optional=tuple(
+            f"{name}_token_environment_variable"
+            for name in ("stop", "ask", "bills", "ask_bills")
+        ),
     )
     book = Book(strict.path(config, "database"))
     if args.command == "learn":
@@ -85,8 +91,9 @@ def _run(args: argparse.Namespace) -> None:
         return
     listen = strict.object_of(config["listen"], "listen", needed=("host", "port"))
     tls = strict.object_of(config["tls"], "tls", needed=("certificate", "key"))
-    tokens = {}
-    for name in ("read_token", "write_token", "stop_token", "ask_token"):
+    tokens: dict[str, Any] = {}
+    for name in ("read", "write", "stop", "ask", "bills", "ask_bills"):
+        name += "_token"
         if f"{name}_environment_variable" not in config:
             continue
         variable = strict.text(config, f"{name}_environment_variable")
@@ -94,7 +101,7 @@ def _run(args: argparse.Namespace) -> None:
             raise ConfigurationError(f"{variable} is not set")
         tokens[name] = token
     import_module("uvicorn").run(
-        create_app(book, **tokens),
+        create_app(book, bills=Bills(strict.path(config, "database")), **tokens),
         host=strict.text(listen, "host"),
         port=strict.port(listen),
         ssl_certfile=strict.path(tls, "certificate"),

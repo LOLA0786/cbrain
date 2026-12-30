@@ -147,6 +147,9 @@ says what each answer does ([its guide](https://github.com/LOLA0786/privatevault
 
 `VENDOR_BOOK_ASK_TOKEN` opens this and nothing else: with it nobody can list the vendors.
 
+Which bill such a payment pays, and that it is paid once, is for
+[the bill book](bills.md).
+
 ## Accounts that come by mail
 
 [The mail guard](mail-guard.md) reads the vendors' mailbox, and whoever approves a new
@@ -173,13 +176,14 @@ key is proven.
    the files that pass. Only the sidecar has the other, which adds accounts. The desk may
    have a third, `VENDOR_BOOK_STOP_TOKEN`: with it the phones can stop everything. For
    PrivateVault there is a fourth, `VENDOR_BOOK_ASK_TOKEN`: with it, it asks about
-   payments by an API.
+   payments by an API. The two for [bills](bills.md) may be left out.
 2. The first entries, firm by firm, from Tally or typed:
    `cbrain-payments tally CONFIG --save list.csv`. **A person looks through this list.**
    What is wrong in it is "known" from then on. Then
    `cbrain-vendor-book learn CONFIG FIRM list.csv`, once.
 3. The sidecar gets the book as a target: destination `vendor-book`, operations
-   `POST /v1/accounts` and `POST /v1/restart`, and the token that writes.
+   `POST /v1/accounts`, `POST /v1/restart` and `POST /v1/two-bills`, and the token that
+   writes.
 4. `cbrain-payments company company.json /etc/cbrain/privatevault`, and PrivateVault in
    its secure profile with `PV_APPROVAL_POLICY_FILE`, `PV_OPERATIONS_FILE`,
    `PV_GRANTS_FILE` and `PV_POLICY_FILE` pointing there. After a change of the company

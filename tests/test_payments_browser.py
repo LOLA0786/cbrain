@@ -1,4 +1,5 @@
-"""A payment file with another account, and the owner's finger on the phone."""
+"""A payment file with another account, or two bills that look the same, and the owner's
+finger on the phone."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ pytest.importorskip("playwright.sync_api")
 from desk_world import OWNER, Phone, chromium  # noqa: E402
 from office_world import Office  # noqa: E402
 from payments_world import CFO, KNOWN, STRANGE, payment_file  # noqa: E402
+
+from cbrain.payments.bills import COLUMNS  # noqa: E402
 
 OPEN = "Fingerprint se kholein"
 
@@ -179,3 +182,26 @@ def test_the_phone_says_when_the_book_did_not_hear_it(browser, tmp_path, monkeyp
             payment = ("Gupta Traders", KNOWN["Gupta Traders"], "5", "INV 1")
             assert check(office, payment) == 1
     assert phone.errors == []
+
+
+def test_two_bills_of_one_number_are_told_apart_on_the_phone(office):
+    """The page shows both, in the book's words, and that is what gets signed."""
+    file = office.folder / "bills.csv"
+    here = "26-12-2026,HDFC0001234,50100011112222,45000,,"
+    rows = [f"BILL-1,Gupta Traders,INV-4821,{here}", f"BILL-2,Gupta,inv 04821,{here}"]
+    file.write_text("\n".join([",".join(COLUMNS), *rows]), encoding="utf-8")
+    assert office.command("bills", str(file)) == 1
+
+    phone = office.phones[OWNER]
+    phone.page.bring_to_front()
+    phone.tap("English")
+    phone.tap("Open with fingerprint")
+    phone.sees("BILL-2 of Gupta looks like an earlier bill. Are both to be paid?")
+    buttons = phone.page.locator(".choose").bounding_box()["y"]
+    for value in ("BILL-2: Gupta, inv 04821 of", "BILL-1: Gupta Traders, INV-4821 of"):
+        box = phone.page.locator("dd", has_text=value).first.bounding_box()
+        assert box["y"] + box["height"] <= buttons, value
+    phone.tap("Yes, they are two bills")
+    phone.sees("Approved, starting now")
+    assert office.command("bills", "--wait", "1") == 0
+    phone.sees("Done")

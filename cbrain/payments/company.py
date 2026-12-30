@@ -23,15 +23,19 @@ from cbrain.execution.approval import GUARDS_CLEAR, MEMORY_WRITE
 from cbrain.execution.tls import PeerIdentityError, require_peer_identity
 from cbrain.guards.codes import mail_guard
 from cbrain.memory.writes import MEMORY_READ
+from cbrain.payments.bills import SIGNED
 
 # What the owner is asked: another account, a new vendor, or a larger payment.
-ACCOUNT, VENDOR, LIMIT = KINDS = ("accept_account", "accept_vendor", "raise_limit")
+ACCOUNT, VENDOR, LIMIT = ("accept_account", "accept_vendor", "raise_limit")
+TWO_BILLS = "two_bills"  # and whether bills that look the same are two
+KINDS = (ACCOUNT, VENDOR, LIMIT, TWO_BILLS)
 RESTART = "payments.restart"  # and whether to go on after everything was stopped
 # For all firms at once, and what each is called in the file.
 _ONLY_WHO = {RESTART: "restart", GUARDS_CLEAR: "end_warnings"}
 ANYWHERE = _ONLY_WHO | {MEMORY_WRITE: "memory"}
 DESTINATION = "vendor-book"
 OPERATION, RESTART_OPERATION = "POST /v1/accounts", "POST /v1/restart"
+TWO_BILLS_OPERATION = "POST /v1/two-bills"
 PARAMETERS = (
     "firm",
     "vendor_id",
@@ -163,12 +167,17 @@ class Company:
     # ------------------------------------------------------- PrivateVault's files
 
     def files(self) -> dict[str, Any]:
-        actions = [
-            (capability(kind, firm.key, step), firm, step)
+        steps = [
+            (capability(kind, firm.key, step), kind, firm, step)
             for kind in KINDS
             for firm in self.firms.values()
             for step in firm.steps
         ]
+        # Each is about an account, but for the last kind.
+        actions = [
+            (n, firm, step) for n, kind, firm, step in steps if kind != TWO_BILLS
+        ]
+        bills = [(n, firm, step) for n, kind, firm, step in steps if kind == TWO_BILLS]
         restart = f"After a stop: {_wanted(self.everywhere[RESTART])}"
         files: dict[str, Any] = {
             "approval-policy.json": self._approval_policy(),
@@ -181,13 +190,29 @@ class Company:
                         "transport": "https",
                         "destination": DESTINATION,
                         "operation": OPERATION,
-                        "parameters_schema": _schema(firm, step),
+                        "parameters_schema": _schema(
+                            firm, step, PARAMETERS, "up_to_paise"
+                        ),
                         # No money moves here, but this is where it will go. So a
                         # guard's warning about the account counts (ADR 0078 there).
                         "moves": False,
                         "names": {"bank account": ["account"], "IFSC": ["ifsc"]},
                     }
                     for name, firm, step in actions
+                ]
+                + [
+                    {
+                        "operation_id": name,
+                        "capability": name,
+                        "transport": "https",
+                        "destination": DESTINATION,
+                        "operation": TWO_BILLS_OPERATION,
+                        "parameters_schema": _schema(
+                            firm, step, ("firm", *SIGNED), "to_pay_paise"
+                        ),
+                        "moves": False,
+                    }
+                    for name, firm, step in bills
                 ]
                 + [
                     {
@@ -207,7 +232,7 @@ class Company:
                     "capability": name,
                     "granted_by": "cbrain-payments company",
                 }
-                for name in [*(name for name, _, _ in actions), RESTART]
+                for name in [*(name for name, *_ in steps), RESTART]
             ],
             "policy.json": {
                 "version": "1.0",
@@ -219,7 +244,7 @@ class Company:
                         "reason": reason,
                     }
                     for name, reason in [
-                        *((n, f"{f.name}: {_wanted(s)}") for n, f, s in actions),
+                        *((n, f"{f.name}: {_wanted(s)}") for n, _, f, s in steps),
                         (RESTART, restart),
                     ]
                 ],
@@ -234,6 +259,10 @@ class Company:
                 }
                 for name, operation, parameters in [
                     *((name, OPERATION, list(PARAMETERS)) for name, _, _ in actions),
+                    *(
+                        (name, TWO_BILLS_OPERATION, ["firm", *SIGNED])
+                        for name, _, _ in bills
+                    ),
                     (RESTART, RESTART_OPERATION, ["stop"]),
                 ]
             },
@@ -347,16 +376,18 @@ def write(company: Company, folder: Path) -> list[Path]:
     return written
 
 
-def _schema(firm: Firm, step: Step) -> dict[str, Any]:
+def _schema(
+    firm: Firm, step: Step, names: Sequence[str], amount: str
+) -> dict[str, Any]:
     text = {"type": "string", "minLength": 1}
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": list(PARAMETERS),
+        "required": list(names),
         "properties": {
-            **{name: text for name in PARAMETERS},
+            **{name: text for name in names},
             "firm": {"type": "string", "const": firm.key},
-            "up_to_paise": {
+            amount: {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": step.up_to_paise,
@@ -465,6 +496,7 @@ __all__ = [
     "ACCOUNT",
     "LIMIT",
     "RESTART",
+    "TWO_BILLS",
     "VENDOR",
     "Company",
     "Firm",
