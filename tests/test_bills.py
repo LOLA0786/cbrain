@@ -166,15 +166,12 @@ def test_a_vendor_that_has_moved_to_another_account_waits_too(bills):
     assert [w.signed["bill"] for w in bills.waiting("steel")] == ["BILL-2"]
 
 
-def test_each_firm_has_its_own_bills(bills, tmp_path):
-    book = Book(tmp_path / "book.db")
-    book.learn("exports", [Claim("", "Gupta Traders", GUPTA)])
+def test_each_firm_has_its_own_bills(bills, group):
     with pytest.raises(LookupError, match="no bills of any firm"):
         bills.ask(None, "BILL-1")
     write(bills, bill())
-    bills.write("exports", [bill("BILL-2"), bill("BILL-3", paise=7)], by="ravi")
-    assert bills.waiting("steel") == []
-    assert [w.signed["bill"] for w in bills.waiting("exports")] == ["BILL-3"]
+    bills.write("exports", [bill("BILL-2", "INV-1")], by="ravi")
+    assert bills.waiting("steel") == bills.waiting("exports") == []
     assert bills.ask("steel", "BILL-2") is None
     # One PrivateVault for both firms knows a bill by its ID alone.
     assert bills.ask(None, "BILL-2")["payable"] and bills.ask(None, "BILL-1")["payable"]
@@ -182,6 +179,132 @@ def test_each_firm_has_its_own_bills(bills, tmp_path):
     with pytest.raises(PaymentDataError, match="BILL-1 is a bill of steel"):
         bills.write("exports", [bill("BILL-4", "X"), bill(paise=7)], by="ravi")
     assert bills.ask(None, "BILL-4") is None
+
+
+# ------------------------------------------- one invoice, two companies of one owner
+
+
+@pytest.fixture()
+def group(bills):
+    """A second firm in the same book, with the same vendors."""
+    Book(bills.path).learn(
+        "exports", [Claim("", "Gupta Traders", GUPTA), Claim("", "Verma", VERMA)]
+    )
+
+    def write_there(*found: Bill) -> Any:
+        return bills.write("exports", found, by="ravi")
+
+    return write_there
+
+
+def exports_waits(bills: Bills, number: str) -> bool:
+    said = bills.ask("exports", number)
+    assert said is not None
+    return bool(said.get("why", "").startswith(HELD))
+
+
+@pytest.mark.parametrize(
+    "there",
+    [
+        bill("EX-1"),
+        bill("EX-1", "inv 04821", paise=100),
+        bill("EX-1", vendor="Gupta & Sons"),
+        bill("EX-1", to=Account("UTIB0000001", "912010055556666")),
+        bill("EX-1", whole=9000000),
+    ],
+)
+def test_one_invoice_in_two_companies_waits(bills, group, there):
+    write(bills, bill())
+    group(there)
+    assert why_not(bills, "BILL-1") is None and exports_waits(bills, "EX-1")
+    assert bills.waiting("steel") == []
+    (one,) = bills.waiting("exports")
+    assert one.by == "ravi" and one.signed["this_bill"].startswith("EX-1: ")
+    assert one.signed["looks_like"] == (
+        f"BILL-1: Gupta Traders, INV-4821 of 26-12-2026, \u20b945,000 to {GUPTA},"
+        " in the books of steel"
+    )
+    with pytest.raises(PaymentDataError, match="not as they were signed"):
+        bills.two_bills("steel", one.signed)
+    bills.two_bills("exports", one.signed)
+    assert not exports_waits(bills, "EX-1")
+
+
+def test_the_other_companys_paid_bill_counts_after_a_correction(bills, group):
+    write(bills, bill())
+    assert why_not(bills, "BILL-1") is None  # and PrivateVault has it paid
+    write(bills, bill(invoice="INV-9"))
+    group(bill("EX-1"))
+    (one,) = bills.waiting("exports")
+    assert one.signed["looks_like"].endswith(
+        ", in the books of steel, before it was corrected"
+    )
+
+
+def test_an_invoice_booked_in_the_wrong_company(bills, group):
+    """Closed there and entered here. It may have been paid there, so somebody says."""
+    write(bills, bill(closed="belongs to exports"))
+    group(bill("EX-1"))
+    (one,) = bills.waiting("exports")
+    assert "closed: belongs to exports, in the books of" in one.signed["looks_like"]
+    bills.two_bills("exports", one.signed)
+    assert not exports_waits(bills, "EX-1")
+
+
+def test_instalments_in_two_companies_do_not_count_as_one_invoice(bills, group):
+    """Each list alone is right: 60 and 100 of an invoice of 100."""
+    write(bills, part("BILL-1", 60))
+    group(part("EX-1", 100))
+    assert exports_waits(bills, "EX-1")
+    write(bills, part("BILL-2", 40))  # its own second part asks nobody ...
+    assert [w.signed["bill"] for w in bills.waiting("steel")] == ["BILL-2"]
+    assert bills.waiting("steel")[0].signed["looks_like"].startswith("EX-1: ")
+
+
+def test_the_same_sum_in_the_other_company_is_pointed_out(bills, group):
+    write(bills, bill(), bill("BILL-2", "INV-5", paise=7))
+    said = group(bill("EX-1", "INV-6"), bill("EX-2", "INV-7", vendor="Verma", to=VERMA))
+    assert said.same_sum == [
+        "EX-1: the same amount to the same account as BILL-1, in the books of steel"
+    ]
+    assert bills.waiting("exports") == []
+
+
+def test_ordinary_bills_of_two_companies_wait_for_nobody(bills, group):
+    write(bills, bill(), bill("BILL-2", "V/1", vendor="Verma", to=VERMA))
+    group(bill("EX-1", "INV-4822"), bill("EX-2", "V/2", vendor="Verma", to=VERMA))
+    group(bill("EX-3", vendor="Verma", to=VERMA))  # the number of another vendor's bill
+    assert bills.waiting("exports") == bills.waiting("steel") == []
+
+
+def test_two_companies_at_the_same_moment(bills, group):
+    with ThreadPoolExecutor(8) as pool:
+        for n in range(20):
+            one = pool.submit(write, bills, bill(f"A-{n}", f"X-{n}"))
+            other = pool.submit(group, bill(f"B-{n}", f"x {n}"))
+            one.result(), other.result()
+    waiting = len(bills.waiting("steel")) + len(bills.waiting("exports"))
+    payable = [
+        x for n in range(20) for x in "AB" if bills.ask(None, f"{x}-{n}")["payable"]
+    ]
+    assert waiting == len(payable) == 20
+
+
+def test_a_book_from_before_is_compared_too(bills, group):
+    """Two firms could have the same invoice, and once even the same ID."""
+    write(bills, bill())
+    with sqlite3.connect(bills.path) as db:
+        columns = "vendor_id, vendor, invoice, parts, joined, day, ifsc, number, paise"
+        db.execute(
+            f"INSERT INTO bills (firm, bill, version, latest, {columns}, closed, by,"
+            f" at) SELECT 'exports', bill, 1, 1, {columns}, closed, by, at FROM bills"
+        )
+        db.execute("CREATE INDEX bills_by_parts ON bills (firm, parts)")
+    again = Bills(bills.path, clock=Clock())
+    assert why_not(again, "BILL-1") is None and exports_waits(again, "BILL-1")
+    with sqlite3.connect(bills.path) as db:
+        indexes = {row[1] for row in db.execute("PRAGMA index_list(bills)")}
+    assert "bills_by_parts" not in indexes and "bills_same_parts" in indexes
 
 
 @pytest.mark.parametrize(
@@ -337,17 +460,21 @@ def test_a_part_and_a_whole_of_one_number_wait(bills):
 
 
 def test_no_way_through_pays_one_invoice_twice(tmp_path):
-    """Whatever is written, corrected and asked in whatever order: of two bills with one
-    number, both are told as payable only after a signature about them, and the parts of
-    an invoice never come to more than it."""
+    """Whatever is written, corrected and asked in whatever order, by two companies of
+    one owner: of two bills with one number, both are told as payable only after a
+    signature about them, and the parts of an invoice never come to more than it."""
+    firms = {"B": "steel", "E": "exports"}
     for seed in range(60):
         dice = random.Random(seed)
         path = tmp_path / f"{seed}.db"
-        Book(path).learn("steel", [Claim("", "Gupta Traders", GUPTA)])
+        for firm in firms.values():
+            Book(path).learn(firm, [Claim("", "Gupta Traders", GUPTA)])
         bills = Bills(path)
         write(bills, bill("B-0", "INV-0"))
-        for _ in range(50):
-            number = f"B-{dice.randrange(4)}"
+        bills.write("exports", [bill("E-0", "INV-7")], by="ravi")
+        for _ in range(60):
+            number = f"{dice.choice('BE')}-{dice.randrange(3)}"
+            firm = firms[number[0]]
             what = dice.random()
             if what < 0.5:
                 whole = dice.choice([None, None, 100])
@@ -360,30 +487,34 @@ def test_no_way_through_pays_one_invoice_twice(tmp_path):
                     closed=dice.choice(["", "", "", "cheque"]),
                 )
                 try:
-                    write(bills, new)
+                    bills.write(firm, [new], by="meena")
                 except PaymentDataError as exc:
                     assert "the instalments of" in str(exc)
             elif what < 0.9:
-                bills.ask("steel", number)
+                bills.ask(dice.choice([firm, None]), number)
             else:
-                for one in bills.waiting("steel")[:1]:
-                    bills.two_bills("steel", one.signed)
+                for one in bills.waiting(firm)[:1]:
+                    bills.two_bills(firm, one.signed)
         with sqlite3.connect(path) as db:
             signed = set(db.execute("SELECT earlier, later FROM two_bills"))
             told = db.execute(
                 "SELECT seq, bill, invoice, whole, paise, vendor FROM bills"
                 " WHERE told_at IS NOT NULL ORDER BY seq"
             ).fetchall()
-        parts: dict[tuple[str, str], dict[str, int]] = {}
+        parts: dict[tuple[str, str, str], dict[str, int]] = {}
         for _, name, invoice, whole, paise, vendor in told:
             if whole is not None:
-                key = (vendor, invoice[-1])
+                key = (name[0], vendor, invoice[-1])
                 most = parts.setdefault(key, {})
                 most[name] = max(paise, most.get(name, 0))
         assert all(sum(most.values()) <= 100 for most in parts.values()), seed
         for a, b in combinations(told, 2):
             one_invoice = a[2][-1] == b[2][-1] and a[1] != b[1]
-            both_parts = a[3] is not None and b[3] is not None and a[5] == b[5]
+            both_parts = (
+                a[3] is not None
+                and b[3] is not None
+                and (a[1][0], a[5]) == (b[1][0], b[5])
+            )
             if one_invoice and not both_parts:
                 assert (a[0], b[0]) in signed, (seed, a, b)
 

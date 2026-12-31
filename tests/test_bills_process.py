@@ -31,6 +31,7 @@ from payments_world import (  # noqa: E402
 from cbrain.desk import register  # noqa: E402
 from cbrain.desk.people import DeskError  # noqa: E402
 from cbrain.execution.approval import QuestionState  # noqa: E402
+from cbrain.payments.bills import COLUMNS  # noqa: E402
 from cbrain.payments.cli import main  # noqa: E402
 
 
@@ -115,6 +116,36 @@ def test_one_invoice_in_the_books_twice_waits_for_the_owner(world, capsys, secon
     assert world.command("bills") == 0
     assert world.pay("BILL-2").status.value == "EXECUTED"
     assert paid(world) == ["BILL-1", "BILL-2"]
+
+
+def test_one_invoice_in_two_companies_of_one_owner_waits(world, capsys):
+    """Each office enters it in its own company, and neither sees the other's books."""
+    other_office = world.payments_config | {"firm": "exports"}
+    other_office.pop("plant", None)
+    world.write("payments-exports.json", other_office)
+    listed = world.folder / "exports.csv"
+    rows = [",".join(COLUMNS), row("EX-1", "INV-4821"), ""]
+    listed.write_text("\n".join(rows), encoding="utf-8")
+    config = str(world.folder / "payments-exports.json")
+    assert main(["bills", config, str(listed)]) == 0
+    assert world.pay("EX-1").status.value == "EXECUTED"
+
+    capsys.readouterr()
+    assert world.bills(row("BILL-1", "inv 04821")) == 1
+    assert ", in the books of exports" in capsys.readouterr().out
+    assert refused(world.pay("BILL-1"))
+    (question,) = waiting(world)
+    shown = world.desk_here.wording.presentation(question, "en")
+    signed = {name: text for name, _, text in shown["signed"]}
+    assert signed["looks_like"].startswith("EX-1: Gupta Traders, INV-4821 of ")
+    assert signed["looks_like"].endswith(", in the books of exports")
+    assert signed["firm"] == "steel"
+    # The other office has nothing to answer.
+    assert main(["bills", config]) == 0
+    assert world.answer(ACCOUNTS, question.intent.request_id) == "APPROVED"
+    assert [one.status.value for one in world.carry_out()] == ["EXECUTED"]
+    assert world.pay("BILL-1").status.value == "EXECUTED"
+    assert paid(world) == ["EX-1", "BILL-1"]
 
 
 def test_the_auditor_sees_which_bill_it_was(world, tmp_path):
