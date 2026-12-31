@@ -4,8 +4,8 @@ PrivateVault asks here which bill a payment pays, before it decides and again be
 permit (ADR 0082 there). It pays that bill exactly, and once.
 
 The bills come from the office, with a token that writes bills and nothing else. If one
-looks like an earlier one, it cannot be paid until somebody has signed that they are
-two. Only the sidecar can bring that signature.
+looks like an earlier one, of any firm of this book, it cannot be paid until somebody
+has signed that they are two. Only the sidecar can bring that signature.
 
 The book does not see what was paid. So what PrivateVault was told it may pay counts
 from then on as it was told, whatever the office corrects later.
@@ -88,9 +88,13 @@ _SCHEMA = (
         UNIQUE (firm, bill, version)
     )""",
     "CREATE INDEX IF NOT EXISTS bills_by_id ON bills (bill)",
-    "CREATE INDEX IF NOT EXISTS bills_by_parts ON bills (firm, parts)",
-    "CREATE INDEX IF NOT EXISTS bills_by_joined ON bills (firm, joined)",
-    "CREATE INDEX IF NOT EXISTS bills_by_sum ON bills (firm, paise, number)",
+    # Before, each firm was compared with itself alone, and these began with it.
+    "DROP INDEX IF EXISTS bills_by_parts",
+    "DROP INDEX IF EXISTS bills_by_joined",
+    "DROP INDEX IF EXISTS bills_by_sum",
+    "CREATE INDEX IF NOT EXISTS bills_same_parts ON bills (parts)",
+    "CREATE INDEX IF NOT EXISTS bills_same_joined ON bills (joined)",
+    "CREATE INDEX IF NOT EXISTS bills_same_sum ON bills (number, paise)",
     """CREATE TABLE IF NOT EXISTS two_bills (
         earlier INTEGER NOT NULL REFERENCES bills,
         later INTEGER NOT NULL REFERENCES bills,
@@ -115,13 +119,17 @@ _SCHEMA = (
 # `e` may have been paid, or may still be.
 _COUNTS = "(e.latest OR e.told_at IS NOT NULL)"
 _SAME_NUMBER = "(e.parts=b.parts OR e.joined=b.joined)"
-# The parts of one invoice. What they come to together is looked at instead.
+_ANOTHER = "(e.bill!=b.bill OR e.firm!=b.firm)"
+# The parts of one invoice. What they come to together is looked at instead. An invoice
+# is to one firm, so a part of it at another firm is not one of these.
 _PARTS_OF_ONE = (
-    "(e.vendor_id=b.vendor_id AND e.whole IS NOT NULL AND b.whole IS NOT NULL)"
+    "(e.firm=b.firm AND e.vendor_id=b.vendor_id"
+    " AND e.whole IS NOT NULL AND b.whole IS NOT NULL)"
 )
-# Of two bills that look the same, the one that was written later waits.
+# Of two bills that look the same, the one that was written later waits. The firms of
+# one book have one owner, so it does not matter whose books they are in.
 _LOOKS_LIKE = f"""
-    e.firm=b.firm AND e.bill!=b.bill AND e.seq<b.seq AND {_COUNTS} AND {_SAME_NUMBER}
+    {_ANOTHER} AND e.seq<b.seq AND {_COUNTS} AND {_SAME_NUMBER}
     AND (e.vendor_id=b.vendor_id OR ltrim(e.number,'0')=ltrim(b.number,'0'))
     AND NOT {_PARTS_OF_ONE}
     AND NOT EXISTS (SELECT 1 FROM two_bills WHERE earlier=e.seq AND later=b.seq)"""
@@ -376,14 +384,17 @@ def _waiting(
     mine = ", ".join(f"b.{name}" for name in BILL.split(", "))
     others = ", ".join(f"e.{name}" for name in BILL.split(", "))
     rows = db.execute(
-        f"SELECT b.by, b.at, e.latest, {mine}, {others} FROM bills b JOIN bills e"
+        "SELECT b.by, b.at, e.latest, CASE WHEN e.firm!=b.firm THEN e.firm END,"
+        f" {mine}, {others} FROM bills b JOIN bills e"
         f" ON {_LOOKS_LIKE} WHERE {where} AND b.latest AND b.closed=''"
         " ORDER BY b.seq, e.seq",
         values,
     )
     found: dict[str, Waiting] = {}
-    for by, at, latest, *rest in rows:
+    for by, at, latest, elsewhere, *rest in rows:
         bill, earlier = bill_of(rest[:9]), in_words(bill_of(rest[9:]))
+        if elsewhere is not None:
+            earlier += _in_the_books_of(elsewhere)
         if not latest:
             earlier += ", before it was corrected"
         if bill.bill in found:
@@ -413,8 +424,8 @@ def _require_wholes(db: sqlite3.Connection, changed: Iterable[int]) -> None:
     for seq in changed:
         rows = db.execute(
             "SELECT e.bill, max(e.paise), max(CASE WHEN e.latest THEN e.whole END),"
-            " b.bill, b.invoice, b.whole FROM bills b JOIN bills e ON e.firm=b.firm"
-            f" AND {_SAME_NUMBER} AND {_PARTS_OF_ONE} AND {_COUNTS}"
+            " b.bill, b.invoice, b.whole FROM bills b JOIN bills e"
+            f" ON {_SAME_NUMBER} AND {_PARTS_OF_ONE} AND {_COUNTS}"
             " WHERE b.seq=? GROUP BY e.bill ORDER BY min(e.seq)",
             (seq,),
         ).fetchall()
@@ -440,13 +451,21 @@ def _require_wholes(db: sqlite3.Connection, changed: Iterable[int]) -> None:
 def _same_sum(db: sqlite3.Connection, seq: int) -> list[str]:
     """Another number, and all the rest as if it was the same bill."""
     rows = db.execute(
-        "SELECT DISTINCT e.bill FROM bills b JOIN bills e ON e.firm=b.firm"
-        " AND e.paise=b.paise AND e.number=b.number AND e.bill!=b.bill"
+        "SELECT DISTINCT e.bill, CASE WHEN e.firm!=b.firm THEN e.firm END"
+        " FROM bills b JOIN bills e"
+        f" ON e.paise=b.paise AND e.number=b.number AND {_ANOTHER}"
         f" AND {_COUNTS} AND NOT {_SAME_NUMBER}"
         " AND abs(julianday(e.day)-julianday(b.day))<=? WHERE b.seq=? ORDER BY e.seq",
         (SAME_SUM_DAYS, seq),
     )
-    return [str(row[0]) for row in rows]
+    return [
+        str(bill) + ("" if firm is None else _in_the_books_of(firm))
+        for bill, firm in rows
+    ]
+
+
+def _in_the_books_of(firm: str) -> str:
+    return f", in the books of {firm}"
 
 
 def _comparable(invoice: str) -> tuple[str, str]:

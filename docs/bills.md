@@ -49,12 +49,17 @@ Each new or corrected bill is compared with every bill of that vendor, and with 
 that goes to the same account number under another name. Capitals, spaces, signs and zeros at
 the start of a number do not count: `INV-4821`, `inv 04821` and `INV/48-21` are one.
 
+It does not matter which of the owner's companies has it in its books. If exports has entered
+what steel has already, the phone shows it with "in the books of steel".
+
 If the number is the same, the later bill cannot be paid until somebody has signed on the
 phone that they are two. The phone shows both, in the book's words. The book takes the
 signature for exactly those words, so the computer in the office cannot show the owner
 another bill. Who is asked goes by the amount, as for a new account.
 
-After a no the bill keeps waiting. Close it in the next list.
+After a no the bill keeps waiting. Close it in the next list. An invoice that was entered at the
+wrong company is closed there and entered at the right one. That one waits as well, because the
+book does not know whether the first was paid by cheque.
 
 The same amount to the same account within 30 days, with another number, is only pointed out.
 
@@ -63,6 +68,9 @@ The same amount to the same account within 30 days, with another number, is only
 Each is a bill of its own with the same `invoice` and the same `whole`. The book takes no
 list in which they come to more than `whole`. To correct the invoice's amount, put all of its
 instalments into one list.
+
+An invoice is to one company. If two companies pay parts of the same one, the later part waits
+for a signature, and nobody adds the two up.
 
 ## What may have been paid
 
@@ -103,18 +111,20 @@ paid, and the bank has said yes to, cannot be signed away.
 
 ## Set it up
 
-1. The vendor book's server keeps the bills too, in the same database. Two more tokens for it:
+1. **One book is for the companies of one owner.** The office and whoever signs for one company
+   then read one line about a bill of another. Different owners need books of their own.
+2. The vendor book's server keeps the bills too, in the same database. Two more tokens for it:
    `VENDOR_BOOK_BILLS_TOKEN` for the office, which writes bills, and
    `VENDOR_BOOK_ASK_BILLS_TOKEN` for PrivateVault, which asks. Neither opens anything else.
-2. `bills` in `deploy/payments.example.json` names the first one.
-3. The sidecar may call `POST /v1/two-bills`, `POST /v1/by-file` and `POST /v1/not-paid` at
+3. `bills` in `deploy/payments.example.json` names the first one.
+4. The sidecar may call `POST /v1/two-bills`, `POST /v1/by-file` and `POST /v1/not-paid` at
    `vendor-book`, beside `/v1/accounts` and `/v1/restart`.
-4. `"files_pay_bills": true` in the company file, if files pay them. Then
+5. `"files_pay_bills": true` in the company file, if files pay them. Then
    `cbrain-payments company` once more, and restart PrivateVault and the desk. There are two
    new questions, `payments.two_bills` and `payments.not_paid`, with the steps and people that
    you have. For files, add `payments.by_file.FIRM` to `PV_BASELINE_CAPABILITIES`. Leave it
    out of the payment guard: the book counts those payments when the file passes.
-5. In PrivateVault (0.8.0 or later), the operation that pays says which field has the bill,
+6. In PrivateVault (0.8.0 or later), the operation that pays says which field has the bill,
    and `PV_BILL_BOOK_FILE` where to ask:
 
 ```json
@@ -128,7 +138,7 @@ paid, and the bank has said yes to, cannot be signed away.
           "token_file": "/run/secrets/ask-bills-token", "ca_file": "/etc/pv/book-ca.pem"}}
 ```
 
-6. The sidecar needs [its part about bills](run-the-sidecar.md#bills). Without it a bill whose
+7. The sidecar needs [its part about bills](run-the-sidecar.md#bills). Without it a bill whose
    payment failed stays taken for good, and `not-paid` does nothing.
 
 From then on every permit of that PrivateVault names its bill, or that it has none. The
@@ -155,6 +165,7 @@ be paid.
   invoice is another control.
 - A vendor who sends the same invoice with a wholly different number is not found. If the
   amount is the same too, it is pointed out.
+- Companies with separate books are not compared, also when they have one owner.
 - Whoever writes the bills may also be somebody who can sign. Give the roles accordingly.
 - A book that is started from a backup has forgotten the bills of the time since, and what
   it told about them. Put those lists in again before anything is paid.
