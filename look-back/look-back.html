@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- No network for this page. A test keeps the two hashes right. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pYCg+Tv9QafmLTbxW/uGlF4FheeWQ6/FkwcFYbtHa1A='; style-src 'sha256-ju5Zl67iYDGs2Anxv6Yh+3PUM7wNDpoLyOj+A63z/uw='; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Look back</title>
+<style>
+:root { --ink: #1b1f23; --quiet: #59636b; --line: #d5dade; --book: #8c1d2f; --mark: #f6e9eb; }
+* { box-sizing: border-box; margin: 0; }
+body { font: 16px/1.5 Calibri, Carlito, "Segoe UI", "Liberation Sans", sans-serif; color: var(--ink);
+  border-left: 14px solid var(--book); min-height: 100vh; }
+main { max-width: 1080px; padding: 44px 48px 80px; }
+h1, h2, h3 { font-family: Cambria, Caladea, Georgia, serif; line-height: 1.2; }
+h1 { font-size: 34px; }
+h2 { font-size: 22px; margin: 0 0 4px; }
+h3 { font-size: 18px; }
+p { max-width: 70ch; }
+.quiet { color: var(--quiet); }
+section { border-top: 1.5px solid var(--ink); padding: 18px 0 26px; }
+header { padding-bottom: 28px; }
+input, select, button { font: inherit; color: inherit; }
+input[type=text], input[type=number], select { border: 1px solid #8a949b; background: #fff; padding: 5px 8px; border-radius: 3px; }
+input[type=number] { width: 6em; }
+button, .add { border: 1px solid var(--ink); background: #fff; padding: 7px 16px; border-radius: 3px; cursor: pointer; }
+.add { display: inline-block; margin-top: 14px; position: relative; }
+.add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.add:focus-within { outline: 3px solid #2f6fb3; outline-offset: 2px; }
+button.go { background: var(--book); border-color: var(--book); color: #fff; font-weight: 700; padding: 10px 26px; }
+button.go:disabled { background: #fff; border-color: #8a949b; color: var(--quiet); cursor: default; }
+#result { margin-top: 26px; }
+:focus-visible { outline: 3px solid #2f6fb3; outline-offset: 2px; }
+.file { margin-top: 18px; padding: 14px 0 0 18px; border-left: 3px solid var(--line); }
+.file > div { margin-top: 10px; }
+.top { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
+.top button { padding: 2px 10px; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums lining-nums; }
+th, td { text-align: left; font-weight: 400; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.file th select { min-width: 9em; width: 100%; }
+.file th, .file td { white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.file tr.names td { font-weight: 700; }
+.wrong { background: var(--mark); border-left: 4px solid var(--book); padding: 10px 14px; margin-top: 12px; white-space: pre-line; max-width: 84ch; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 22px; margin: 12px 0; }
+dt { font-weight: 700; }
+dd { margin: 0; }
+label.tick { display: inline-block; margin-right: 20px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Look back</h1>
+<p>A year of payments to vendors: what should somebody look at again?</p>
+<p class="quiet">The lists stay on this computer. Switch the internet off, and the page still works.</p>
+</header>
+<div id="lists"></div>
+<section id="end">
+<button class="go" id="go">Read the lists</button>
+<div id="result" aria-live="polite"></div>
+</section>
+<noscript>This page needs JavaScript.</noscript>
+</main>
+<script>
+"use strict";
+
+// ------------------------------------------------------------------ files and cells
+
+// A file, or a column of it, that is refused. The message is for the person at the desk.
+class Refused extends Error {}
+
+const MAX_FILE = 100e6, MAX_TEXT = 400e6, MAX_LINES = 200000;
+const RESAVE = "Open it in Excel and save it as .xlsx";
+
+// A cell is a text, a number, or a day: { day: "2025-04-01" }. An empty one is "".
+async function sheetsOf(file) {
+  if (file.size > MAX_FILE) throw new Refused("The file is bigger than 100 MB.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const starts = (...first) => first.every((byte, at) => bytes[at] === byte);
+  if (starts(0x50, 0x4b)) return workbook(await unzip(bytes));
+  if (starts(0xd0, 0xcf, 0x11, 0xe0)) {
+    throw new Refused(`This is an old Excel file, or it has a password. ${RESAVE}, without a password.`);
+  }
+  if (starts(0x25, 0x50, 0x44, 0x46)) throw new Refused("This is a PDF. Ask for the list as Excel or CSV.");
+  const text = textOf(bytes);
+  if (/^\s*</.test(text)) {
+    throw new Refused(`This is a web page with the name of an Excel file. ${RESAVE}.`);
+  }
+  if (text.includes("\0")) throw new Refused("This is not a list. The page reads .xlsx and .csv.");
+  return [{ name: "", rows: csv(text) }];
+}
+
+function textOf(bytes) {
+  const wide = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
+  try {
+    return new TextDecoder(wide ?? "utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    if (wide) throw new Refused("The file is damaged.");
+    return new TextDecoder("windows-1252").decode(bytes); // Excel's plain "CSV"
+  }
+}
+
+function csv(text) {
+  const head = text.slice(0, 20000).split("\n").slice(0, 40);
+  const cut = [",", ";", "\t", "|"].map((mark) => [mark, head.map((line) => line.split(mark).length).sort((a, b) => a - b)[head.length >> 1]])
+    .reduce((best, one) => (one[1] > best[1] ? one : best))[0];
+  const rows = [];
+  let cells = [], cell = "", quoted = false, line = 1, from = 1;
+  const end = () => {
+    cells.push(cell);
+    if (cells.some((one) => one.trim())) rows.push({ line: from, cells });
+    if (rows.length > MAX_LINES) throw new Refused(`The list has more than ${MAX_LINES} lines. Split it by quarter.`);
+    cells = []; cell = "";
+  };
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === "\n") line++;
+    if (quoted) {
+      if (char !== '"') cell += char;
+      else if (text[at + 1] === '"') { cell += '"'; at++; }
+      else quoted = false;
+    } else if (char === '"' && !cell.trim()) { quoted = true; cell = ""; }
+    else if (char === cut) { cells.push(cell); cell = ""; }
+    else if (char === "\n") { end(); from = line; }
+    else if (char !== "\r") cell += char;
+  }
+  if (quoted) throw new Refused(`A quote is opened in line ${from} and never closed.`);
+  end();
+  return rows;
+}
+
+const CRC = Uint32Array.from({ length: 256 }, (_, byte) => {
+  for (let bit = 0; bit < 8; bit++) byte = byte & 1 ? (byte >>> 1) ^ 0xedb88320 : byte >>> 1;
+  return byte;
+});
+
+async function unzip(bytes) {
+  const view = new DataView(bytes.buffer), damaged = new Refused("The Excel file is damaged.");
+  let end = bytes.length - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw damaged;
+  const files = new Map();
+  try {
+    let at = view.getUint32(end + 16, true);
+    for (let left = view.getUint16(end + 10, true); left > 0; left--) {
+      const [flags, method] = [view.getUint16(at + 8, true), view.getUint16(at + 10, true)];
+      const [crc, packed, size] = [16, 20, 24].map((field) => view.getUint32(at + field, true));
+      const [named, extra, comment] = [28, 30, 32].map((field) => view.getUint16(at + field, true));
+      const from = view.getUint32(at + 42, true);
+      const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + named));
+      if (flags & 1) throw new Refused(`The Excel file has a password. ${RESAVE}, without one.`);
+      const start = from + 30 + view.getUint16(from + 26, true) + view.getUint16(from + 28, true);
+      files.set(name.replace(/^\//, ""), () => unpack(bytes.subarray(start, start + packed), method, crc, size));
+      at += 46 + named + extra + comment;
+    }
+  } catch (error) {
+    throw error instanceof Refused ? error : damaged;
+  }
+  return files;
+}
+
+async function unpack(bytes, method, crc, size) {
+  if (method !== 0 && method !== 8) throw new Refused(`The Excel file is packed in a way of its own. ${RESAVE}.`);
+  if (typeof DecompressionStream === "undefined") throw new Refused("This browser is too old. Take a new Chrome or Edge.");
+  let stream = new Blob([bytes]).stream();
+  if (method === 8) stream = stream.pipeThrough(new DecompressionStream("deflate-raw"));
+  const reader = stream.getReader(), decoder = new TextDecoder("utf-8", { fatal: true }), parts = [];
+  let read = 0, sum = 0xffffffff;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      read += value.length;
+      if (read > MAX_TEXT) throw new Refused("The Excel file is too big when unpacked.");
+      for (const byte of value) sum = CRC[(sum ^ byte) & 255] ^ (sum >>> 8);
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+    parts.push(decoder.decode());
+  } catch (error) {
+    throw error instanceof Refused ? error : new Refused("The Excel file is damaged.");
+  }
+  if (read !== size || (sum ^ 0xffffffff) >>> 0 !== crc) throw new Refused("The Excel file is damaged.");
+  return parts.join("");
+}
+
+const all = (node, name) => node.getElementsByTagNameNS("*", name);
+
+async function workbook(files) {
+  const part = async (name) => {
+    const unpacked = files.get(name);
+    if (!unpacked) return null;
+    const text = await unpacked();
+    if (text.includes("<!DOCTYPE")) throw new Refused("No Excel file has a DOCTYPE. This one is not read.");
+    const tree = new DOMParser().parseFromString(text, "text/xml");
+    if (all(tree, "parsererror").length) throw new Refused("The Excel file is damaged.");
+    return tree;
+  };
+  if (files.has("xl/workbook.bin") || !files.has("xl/workbook.xml")) {
+    throw new Refused(`This is not an .xlsx file. ${RESAVE}.`);
+  }
+  const book = await part("xl/workbook.xml");
+  const late = ["1", "true"].includes(all(book, "workbookPr")[0]?.getAttribute("date1904")) ? 1462 : 0;
+  const places = new Map([...all((await part("xl/_rels/workbook.xml.rels")) ?? book, "Relationship")]
+    .map((one) => [one.getAttribute("Id"), one.getAttribute("Target").replace(/^\/?(xl\/)?/, "xl/")]));
+  const strings = [...all((await part("xl/sharedStrings.xml")) ?? new Document(), "si")].map(wording);
+  const dated = datedStyles(await part("xl/styles.xml"));
+  const sheets = [];
+  for (const sheet of all(book, "sheet")) {
+    if (/hidden/i.test(sheet.getAttribute("state"))) continue;
+    const id = [...sheet.attributes].find((one) => one.localName === "id")?.value;
+    const tree = await part(places.get(id));
+    if (!tree || !all(tree, "sheetData").length) continue; // a sheet with a chart only
+    const rows = rowsOf(tree, strings, dated, late);
+    if (rows.length) sheets.push({ name: sheet.getAttribute("name"), rows });
+  }
+  if (!sheets.length) throw new Refused("There is nothing in this Excel file.");
+  return sheets;
+}
+
+// The text of a cell without the reading help that Japanese files put beside it.
+function wording(node) {
+  let text = "";
+  for (const one of all(node, "t")) if (one.parentNode.localName !== "rPh") text += one.textContent;
+  return text.replace(/_x([0-9A-Fa-f]{4})_/g, (_, code) => String.fromCharCode(parseInt(code, 16)));
+}
+
+// Excel keeps a day as a number. Only the format of the cell says that it is one.
+function datedStyles(tree) {
+  if (!tree) return [];
+  const known = new Set([14, 15, 16, 17, 22, 27, 28, 29, 30, 31, 36, 50, 51, 52, 53, 54, 57, 58].map(String));
+  for (const format of all(tree, "numFmt")) {
+    const code = format.getAttribute("formatCode").replace(/"[^"]*"|\[[^\]]*\]|\\./g, "");
+    if (/[dy]/i.test(code)) known.add(format.getAttribute("numFmtId"));
+    else known.delete(format.getAttribute("numFmtId"));
+  }
+  return [...(all(tree, "cellXfs")[0]?.children ?? [])].map((style) => known.has(style.getAttribute("numFmtId")));
+}
+
+function rowsOf(tree, strings, dated, late) {
+  const rows = [];
+  let line = 0;
+  for (const row of all(tree, "row")) {
+    line = Number(row.getAttribute("r")) || line + 1;
+    const cells = [];
+    for (const cell of row.children) {
+      const letters = cell.getAttribute("r")?.match(/^[A-Z]+/)?.[0];
+      const at = letters ? [...letters].reduce((sum, one) => sum * 26 + one.charCodeAt(0) - 64, 0) - 1 : cells.length;
+      if (at > 500) throw new Refused("The sheet has more than 500 columns.");
+      while (cells.length < at) cells.push("");
+      cells[at] = valueOf(cell, strings, dated, late);
+    }
+    if (cells.some((one) => typeof one !== "string" || one.trim())) rows.push({ line, cells });
+    if (rows.length > MAX_LINES) throw new Refused(`The list has more than ${MAX_LINES} lines. Split it by quarter.`);
+  }
+  return rows;
+}
+
+function valueOf(cell, strings, dated, late) {
+  const type = cell.getAttribute("t") ?? "n";
+  if (type === "inlineStr") return wording(cell);
+  const raw = all(cell, "v")[0]?.textContent ?? "";
+  if (raw === "") return "";
+  if (type === "s") {
+    if (strings[raw] === undefined) throw new Refused("The Excel file is damaged.");
+    return strings[raw];
+  }
+  if (type === "d") return { day: raw.slice(0, 10) };
+  if (type !== "n") return raw;
+  const number = Number(raw);
+  if (!dated[cell.getAttribute("s") ?? 0]) return number;
+  if (!(number >= 1 && number < 2958466)) return raw; // Excel shows ##### for it
+  return { day: new Date(Math.floor(number + late - 25569) * 864e5).toISOString().slice(0, 10) };
+}
+
+// ------------------------------------------------------------------- what cells say
+
+// One line, or one cell of it, that is not read. It is named in the report.
+class Unread extends Error {}
+
+const isBlank = (cell) => typeof cell === "string" && /^\s*(?:-+|n\/?a\.?|nil|none|null)?\s*$/i.test(cell);
+const shown = (cell) => (typeof cell === "object" ? cell.day : String(cell).trim());
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const BY_NUMBER = /^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4}|\d{2})$/;
+const withoutTime = (text) => text.trim().replace(/[ T,]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?: ?[ap]m)?$/i, "");
+
+// `order` is what the person said about 03/04/2025: "day" or "month" comes first.
+function readDay(cell, order) {
+  if (typeof cell === "object") return realDay(...cell.day.split("-"), cell);
+  const text = withoutTime(String(cell));
+  let found = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/) ?? text.match(/^((?:19|20)\d{2})(\d{2})(\d{2})$/);
+  if (found) return realDay(found[1], found[2], found[3], cell);
+  found = text.match(BY_NUMBER);
+  if (found) return realDay(found[3], ...(order === "month" ? [found[1], found[2]] : [found[2], found[1]]), cell);
+  found = text.match(/^(\d{1,2})[-/. ]*([a-z]{3,9})[-/., ]*(\d{4}|\d{2})$/i);
+  const month = found ? MONTHS.indexOf(found[2].slice(0, 3).toLowerCase()) + 1 : 0;
+  if (month) return realDay(found[3], month, found[1], cell);
+  throw new Unread(typeof cell === "number" ? `the day is only the number ${cell}: give the column a date format` : `${quote(cell)} is no day`);
+}
+
+function realDay(year, month, day, cell) {
+  const [y, m, d] = [year, month, day].map(Number), full = y < 100 ? 2000 + y : y;
+  const date = new Date(Date.UTC(full, m - 1, d));
+  if (full < 1990 || full > 2100 || date.getUTCMonth() !== m - 1) {
+    throw new Unread(`${quote(shown(cell))} is no day`);
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5);
+
+// What a column of days needs to be told: "day", "month", or null if nothing settles it.
+function orderOf(cells) {
+  const pairs = [], real = [];
+  for (const cell of cells) {
+    if (typeof cell === "object") real.push(Number(cell.day.slice(8)));
+    else {
+      const found = withoutTime(String(cell)).match(BY_NUMBER);
+      if (found) pairs.push([Number(found[1]), Number(found[2])]);
+    }
+  }
+  if (!pairs.length) return { asks: false, order: "day" };
+  // Excel with American settings makes 4 March of 03/04/2025 and leaves 25/04/2025 as text.
+  if (real.length > 4 && real.every((day) => day <= 12) && pairs.every(([first]) => first > 12)) {
+    throw new Refused("Excel has swapped day and month in some lines of this list: the days after the 12th are still text, and all others are dates. Take the list again from where it comes, as .xlsx.");
+  }
+  const [day, month] = [pairs.some(([first]) => first > 12), pairs.some(([, second]) => second > 12)];
+  return { asks: true, order: day === month ? null : day ? "day" : "month" };
+}
+
+const AMOUNT = /^(?:(?:rs\.?|inr|₹)\s*)?([-(]?)\s*(?:(?:rs\.?|inr|₹)\s*)?(\d+|\d{1,2}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?(?:\s*\/-)?\s*([-)]?)\s*(dr|cr)?\.?$/i;
+
+// In paise. Less than zero for a minus, for brackets, and for "Cr".
+function readPaise(cell) {
+  if (typeof cell === "number") {
+    if (Math.abs(cell) > 1e12) throw new Unread(`the amount ${cell} is too big`);
+    return Math.round(cell * 100);
+  }
+  const found = typeof cell === "string" ? cell.trim().match(AMOUNT) : null;
+  if (!found || (found[1] === "(") !== (found[4] === ")")) throw new Unread(`${quote(shown(cell))} is no amount`);
+  const paise = Number(found[2].replaceAll(",", "")) * 100 + Number((found[3] ?? "").padEnd(2, "0"));
+  if (paise > 1e14) throw new Unread(`the amount ${quote(cell)} is too big`);
+  return found[1] || found[4] || /^cr$/i.test(found[5] ?? "") ? -paise : paise;
+}
+
+// Without zeros in front: Excel drops them from a number.
+function readAccount(cell) {
+  if (isBlank(cell)) return "";
+  const text = typeof cell === "number" ? (Number.isInteger(cell) ? cell.toFixed(0) : "?") : shown(cell).replace(/^'|\s/g, "");
+  if ((typeof cell === "number" && cell >= 1e15) || /^\d[\d.]*e\+?\d+$/i.test(text)) {
+    throw new Unread(`Excel has cut the account number ${shown(cell)}: its last digits are lost`);
+  }
+  if (!/^\d{6,18}$/.test(text)) throw new Unread(`${quote(shown(cell))} is no account number`);
+  return text.replace(/^0+/, "");
+}
+
+const quote = (text) => `"${String(text).slice(0, 60)}"`;
+const oneLine = (cell) => shown(cell).replace(/\s+/g, " ");
+
+// For comparing only: "M/s. Gupta Traders (P) Ltd" and "GUPTA TRADERS PRIVATE LIMITED" are one.
+function sameName(name) {
+  const text = name.normalize("NFKC").toLowerCase().replace(/\bm\/s\b|\(p\)/g, " ");
+  const words = text.split(/[^\p{L}\p{N}\p{M}]+/u).filter((word) => word && !/^(?:messrs|pvt|private|ltd|limited|llp|and)$/.test(word));
+  return words.join("") || text.trim();
+}
+
+// ----------------------------------------------------------------- lists and columns
+
+const KINDS = {
+  payments: {
+    title: "The payments", many: "Add the list of payments",
+    why: "Needed: the day, the vendor, the amount, and the account number or the invoice number. Both is better.",
+    columns: { day: "Day", vendor: "Vendor", amount: "Amount", account: "Account number", invoice: "Invoice number", whole: "Full amount of the invoice", reference: "Bank reference (UTR)", status: "Status" },
+    needs: [["day"], ["vendor"], ["amount"], ["account", "invoice"]],
+  },
+  statements: {
+    title: "The bank statement", many: "Add a bank statement",
+    why: "It shows which payments came back. Without it, a payment that the bank returned and that was made again looks as if it was paid twice.",
+    columns: { day: "Day", text: "Text", in: "Money in", amount: "Amount", side: "Dr or Cr", reference: "Bank reference (UTR)" },
+    needs: [["day"], ["text"], ["in", "amount"]],
+  },
+  vendors: {
+    title: "The vendor list", many: "Add the vendor list",
+    why: "May be left out. The names, and the account of each one as your books have it.",
+    columns: { vendor: "Vendor", account: "Account number" },
+    needs: [["vendor"], ["account"]],
+  },
+};
+
+// What a column's name suggests. The person sees it and may change it.
+const SUGGESTS = [
+  ["whole", /(?:invoice|inv|bill)\.? *(?:amount|amt|value)|gross/i],
+  [null, /(?:invoice|inv|bill|due)\.? *(?:date|dt)|(?:account|a\/c|bank) *name|type|balance|withdraw|branch/i],
+  [null, /(?:vendor|party|supplier|beneficiary|creditor) *(?:code|id|no|number|bank)\b/i],
+  ["invoice", /\b(?:invoice|inv|bill)\b/i],
+  ["in", /deposit|credit|money in|\bcr\.? *(?:amount|amt)/i],
+  ["side", /^(?:dr *\/ *cr|cr *\/ *dr|dr\.? or cr\.?|d\/c)\.?$/i],
+  ["day", /\b(?:date|dt|day)\b/i],
+  ["account", /\b(?:account|acct|a\/?c)\b/i],
+  ["reference", /\butr\b|\bref|cheque|chq|transaction (?:id|no)/i],
+  ["status", /status/i],
+  ["amount", /amount|\bamt\b|debit|paid/i],
+  ["text", /narration|description|remarks|particulars|details/i],
+  ["vendor", /vendor|party|beneficiary|supplier|payee|creditor|particulars|\bname\b/i],
+];
+
+class List {
+  constructor(kind, file, sheets) {
+    Object.assign(this, { kind, file, sheets, firm: "" });
+    this.take(0);
+  }
+
+  take(sheet) {
+    this.sheet = sheet;
+    this.rows = this.sheets[sheet].rows;
+    const scores = this.rows.slice(0, 40).map((row) => Object.keys(this.guess(row.cells)).length);
+    this.name(this.rows[Math.max(0, scores.indexOf(Math.max(...scores)))].line);
+  }
+
+  // The line that holds the names of the columns.
+  name(line) {
+    this.line = line;
+    this.names = this.rows.find((row) => row.line === line)?.cells ?? [];
+    this.below = this.rows.filter((row) => row.line > line);
+    this.width = Math.max(this.names.length, ...this.below.slice(0, 200).map((row) => row.cells.length));
+    this.use = this.guess(this.names);
+    this.settle();
+  }
+
+  guess(cells) {
+    const use = {}, may = KINDS[this.kind].columns;
+    cells.forEach((cell, at) => {
+      if (typeof cell !== "string" || !cell.trim() || /\d/.test(cell)) return; // "INV-7" is no name
+      const column = SUGGESTS.find(([name, words]) => (name === null || (name in may && !(name in use))) && words.test(cell.trim()))?.[0];
+      if (column) use[column] = at;
+    });
+    return use;
+  }
+
+  choose(at, column) {
+    for (const name in this.use) if (this.use[name] === at) delete this.use[name];
+    if (column) this.use[column] = at;
+    this.settle();
+  }
+
+  // What the chosen columns make the page ask.
+  settle() {
+    this.wrong = null;
+    try {
+      const { asks, order } = "day" in this.use ? orderOf(this.column("day").filter((cell) => !isBlank(cell))) : { asks: false, order: "day" };
+      Object.assign(this, { asks, order });
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      this.wrong = error.message;
+    }
+    this.says = new Map(); // each status, and whether it means that the money came back
+    for (const cell of "status" in this.use ? this.column("status") : []) {
+      const text = oneLine(cell);
+      if (!this.says.has(text) && this.says.size < 40) this.says.set(text, /return|reject|fail|revers|cancel|bounce|unpaid/i.test(text));
+    }
+  }
+
+  column(name) {
+    return this.below.map((row) => row.cells[this.use[name]] ?? "");
+  }
+
+  // What stands in the way of reading this list, or null.
+  missing() {
+    const { columns, needs } = KINDS[this.kind];
+    const wanted = needs.filter((some) => !some.some((name) => name in this.use)).map((some) => some.map((name) => columns[name]).join(" or "));
+    if (wanted.length) return `Which column is this: ${wanted.join(", ")}?`;
+    if (this.kind === "statements" && !("in" in this.use) && !("side" in this.use)
+      && !this.column("amount").some((cell) => cell < 0 || /cr\b|^\s*[-(]/i.test(shown(cell)))) {
+      return "Which column says whether money came in or went out: Money in, or Dr or Cr?";
+    }
+    return this.wrong ?? (this.asks && !this.order ? "Say how the days are written." : null);
+  }
+
+  // Every line under the names. What `read` cannot read is collected.
+  each(read) {
+    const unread = [], header = this.names.map(shown).join("\n");
+    let lines = 0;
+    for (const { line, cells } of this.below) {
+      const cell = (name) => cells[this.use[name]] ?? "";
+      if (Object.keys(this.use).every((name) => isBlank(cell(name)))) continue;
+      if (cells.map(shown).join("\n") === header) continue; // the names again, on a new page
+      const total = (one) => typeof one === "string" && /^\s*(?:grand|sub|page)?[- ]*total\b/i.test(one);
+      if (cells.some(total) && (isBlank(cell("day")) || total(cell("day")))) continue;
+      lines++;
+      const where = { file: this.file, line };
+      const note = (what) => unread.push({ ...where, what });
+      try {
+        if (cells.length > this.names.length && cells.slice(this.names.length).some((one) => !isBlank(one))) {
+          throw new Unread("it has more columns than the line with the names");
+        }
+        read(cell, where, note);
+      } catch (error) {
+        if (!(error instanceof Unread)) throw error;
+        note(error.message);
+      }
+    }
+    if (unread.length * 20 > lines) {
+      const often = byKind(unread).slice(0, 3).map(([first, times]) => `${count(times)} times, first in line ${first.line}: ${first.what}`);
+      throw new Refused(`${count(unread.length)} of ${count(lines)} lines cannot be read. That is too many for a report. Most often:\n${often.join("\n")}`);
+    }
+    return unread;
+  }
+}
+
+// The kinds of trouble, the most frequent one first: [the first of its kind, how many].
+function byKind(unread) {
+  const kinds = new Map();
+  for (const one of unread) {
+    const kind = one.what.replace(/"[^"]*"|\d+/g, "");
+    kinds.set(kind, [kinds.get(kind)?.[0] ?? one, (kinds.get(kind)?.[1] ?? 0) + 1]);
+  }
+  return [...kinds.values()].sort((a, b) => b[1] - a[1]);
+}
+
+// --------------------------------------------------------------------- what was read
+
+// All lists together: { payments, unread, twice, minus, statement, returns, vendors }.
+function gather(lists) {
+  const read = { payments: [], unread: [], cells: [], twice: 0, returns: [], statement: null, vendors: [] };
+  const seen = new Set(), minus = [];
+  for (const list of lists.payments) {
+    const found = [];
+    read.unread.push(...list.each((cell, where, note) => {
+      const day = readDay(cell("day"), list.order), vendor = oneLine(cell("vendor")), paise = readPaise(cell("amount"));
+      if (isBlank(vendor)) throw new Unread("it has no vendor");
+      const or = (blank, get) => {
+        try {
+          return get();
+        } catch (error) {
+          if (!(error instanceof Unread)) throw error;
+          note(`${error.message}. The payment is looked at without it`);
+          return blank;
+        }
+      };
+      const invoice = oneLine(cell("invoice")), status = oneLine(cell("status"));
+      found.push({
+        ...where, firm: list.firm.trim(), day, vendor, who: sameName(vendor), paise,
+        account: or("", () => readAccount(cell("account"))),
+        invoice: /\d/.test(invoice) ? invoice : "", // "advance" is no number
+        whole: isBlank(cell("whole")) ? null : or(null, () => Math.abs(readPaise(cell("whole")))),
+        reference: bare(cell("reference")),
+        back: list.says.get(status) ? `the list says "${status}"` : null,
+      });
+    }));
+    // In some books every payment stands with a minus. What is the other way round came back.
+    const turned = found.filter((one) => one.paise < 0).length * 2 > found.length ? -1 : 1;
+    for (const one of found) {
+      one.paise *= turned;
+      const { file, line, ...same } = one, key = JSON.stringify(same);
+      if (one.reference && seen.has(key)) read.twice++;
+      else if (one.paise > 0) read.payments.push(one);
+      else if (one.paise < 0) minus.push(one);
+      seen.add(key);
+    }
+  }
+  read.payments.sort((a, b) => a.day.localeCompare(b.day));
+  const incoming = [];
+  for (const list of lists.statements) {
+    let from = null, to = null;
+    read.unread.push(...list.each((cell, where) => {
+      const day = readDay(cell("day"), list.order), paise = moneyIn(cell);
+      from = from === null || day < from ? day : from;
+      to = to === null || day > to ? day : to;
+      if (paise > 0) incoming.push({ ...where, day, paise, text: oneLine(cell("text")), reference: bare(cell("reference")) });
+    }));
+    if (from) (read.statement ??= []).push({ from, to });
+  }
+  cameBack(read, minus, incoming);
+  for (const list of lists.vendors) {
+    read.unread.push(...list.each((cell, where) => {
+      const name = oneLine(cell("vendor"));
+      if (isBlank(name)) throw new Unread("it has no vendor");
+      read.vendors.push({ ...where, name, who: sameName(name), account: readAccount(cell("account")) });
+    }));
+  }
+  const says = lists.payments.length > 0 && lists.payments.every((list) => "status" in list.use);
+  // Is it known whether a payment of this day came back?
+  read.known = (day) => says || minus.length > 0 || (read.statement ?? []).some(({ from, to }) => from <= day && day <= to);
+  return read;
+}
+
+// A bank reference, for comparing. Not one that Excel has cut.
+const bare = (cell) => (isBlank(cell) || (typeof cell === "number" && cell >= 1e15) ? "" : oneLine(cell).toUpperCase().replace(/[^A-Z0-9]/g, ""));
+
+function groupBy(some, key) {
+  const groups = new Map();
+  for (const one of some) {
+    const name = key(one);
+    if (groups.has(name)) groups.get(name).push(one);
+    else groups.set(name, [one]);
+  }
+  return groups;
+}
+
+function moneyIn(cell) {
+  if (!isBlank(cell("in"))) return readPaise(cell("in"));
+  if (isBlank(cell("amount"))) return 0;
+  const paise = readPaise(cell("amount")), side = isBlank(cell("side")) ? shown(cell("amount")).match(/[cd]r\.?$/i)?.[0] : oneLine(cell("side"));
+  if (!side) return paise;
+  if (!/^[cd]/i.test(side)) throw new Unread(`${quote(side)} is neither Dr nor Cr`);
+  return /^c/i.test(side) ? Math.abs(paise) : 0;
+}
+
+const RETURNED = /(?:^|[^a-z])(?:rtn|ret|retn|returne?d?|returns|rev|revs|rvsl|reversal|reversed|rej|reject|rejected|failed|failure|unpaid|bounced?)(?:[^a-z]|$)/i;
+const BACK_DAYS = 10;
+
+// Marks the payments that came back. One that only may have come back gets a hint.
+function cameBack(read, minus, incoming) {
+  const paid = groupBy(read.payments, (one) => one.paise);
+  const open = (one, days) => (paid.get(Math.abs(one.paise)) ?? []).filter((payment) => !payment.back && payment.day <= one.day && daysBetween(payment.day, one.day) <= days);
+  for (const one of minus) {
+    const last = open(one, 400).filter((payment) => payment.who === one.who).at(-1);
+    if (last) last.back = `line ${one.line} of ${one.file} takes it back`;
+    else read.returns.push(one);
+  }
+  for (const one of incoming) {
+    const named = new Set([one.reference, ...one.text.toUpperCase().split(/[^A-Z0-9]+/)]);
+    const may = open(one, BACK_DAYS), returned = RETURNED.test(one.text), text = sameName(one.text);
+    const sure = open(one, 60).filter((payment) => payment.reference.length > 5 && named.has(payment.reference)).at(-1)
+      ?? (returned ? may.filter((payment) => payment.who.length > 3 && text.includes(payment.who)).at(-1) : undefined)
+      ?? (returned && new Set(may.map((payment) => payment.who)).size === 1 ? may.at(-1) : undefined);
+    if (sure) sure.back = `it came back on ${inWords(one.day)}, line ${one.line} of ${one.file}`;
+    else {
+      for (const payment of may) payment.hint ??= one;
+      if (returned) read.returns.push(one);
+    }
+  }
+}
+
+// ------------------------------------------------------------------------- the screen
+
+const count = (number) => number.toLocaleString("en-IN");
+const inWords = (day) => `${Number(day.slice(8))} ${MONTHS[day.slice(5, 7) - 1].replace(/^./, (first) => first.toUpperCase())} ${day.slice(0, 4)}`;
+const rupees = (paise) => `₹${count(Math.trunc(paise / 100))}${paise % 100 ? `.${String(paise % 100).padStart(2, "0")}` : ""}`;
+const plural = (number, one, many = `${one}s`) => `${count(number)} ${number === 1 ? one : many}`;
+
+function el(tag, traits = {}, ...inside) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(traits)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (typeof value === "boolean") node.toggleAttribute(name, value);
+    else node.setAttribute(name, value);
+  }
+  node.append(...inside.flat().filter((one) => one !== null && one !== undefined));
+  return node;
+}
+
+const lists = { payments: [], statements: [], vendors: [] };
+
+async function add(kind, files) {
+  for (const file of files) {
+    try {
+      lists[kind].push(new List(kind, file.name, await sheetsOf(file)));
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      lists[kind].push({ file: file.name, refused: error.message });
+    }
+  }
+  draw();
+}
+
+function draw() {
+  document.getElementById("lists").replaceChildren(...Object.entries(KINDS).map(([kind, { title, many, why }]) =>
+    el("section", { id: kind }, el("h2", {}, title), el("p", { class: "quiet" }, why),
+      lists[kind].map((list) => card(kind, list)),
+      el("label", { class: "add" }, many, el("input", { type: "file", multiple: true, accept: ".xlsx,.csv,.txt", onchange: (event) => add(kind, event.target.files) })))));
+  // The button stays the same one: a click on it is not lost when a field before it changes.
+  document.getElementById("go").disabled = !lists.payments.length || Object.values(lists).flat().some((list) => list.refused || list.missing());
+  show();
+}
+
+const show = (...result) => document.getElementById("result").replaceChildren(...result);
+
+function card(kind, list) {
+  const away = el("button", { onclick: () => { lists[kind].splice(lists[kind].indexOf(list), 1); draw(); } }, "Take away");
+  const top = el("div", { class: "top" }, el("h3", {}, list.file), away);
+  if (list.refused) return el("div", { class: "file" }, top, el("p", { class: "wrong" }, list.refused));
+  const again = (change) => (event) => { change(event.target.value); draw(); };
+  const { columns } = KINDS[kind];
+  const used = Object.fromEntries(Object.entries(list.use).map(([name, at]) => [at, name]));
+  const head = Array.from({ length: list.width }, (_, at) => el("th", {}, el("select", { "aria-label": `Column ${at + 1}`, onchange: again((name) => list.choose(at, name)) },
+    el("option", { value: "" }, "not used"), Object.entries(columns).map(([name, words]) => el("option", { value: name, selected: used[at] === name }, words)))));
+  const line = ({ cells }, traits = {}) => el("tr", traits, Array.from({ length: list.width }, (_, at) => el("td", {}, shown(cells[at] ?? ""))));
+  const missing = list.missing();
+  return el("div", { class: "file" }, top,
+    list.sheets.length > 1 ? el("div", {}, el("label", {}, "Sheet ", el("select", { onchange: again((at) => list.take(Number(at))) },
+      list.sheets.map((sheet, at) => el("option", { value: at, selected: at === list.sheet }, sheet.name))))) : null,
+    kind === "payments" ? el("div", {}, el("label", {}, "Company ", el("input", { type: "text", value: list.firm, onchange: (event) => { list.firm = event.target.value; show(); } })),
+      lists.payments.length > 1 ? el("span", { class: "quiet" }, " The same name in two lists: one company.") : null) : null,
+    el("div", {}, el("label", {}, "The names of the columns are in line ", el("input", { type: "number", min: 1, value: list.line, onchange: again((at) => list.name(Number(at))) }))),
+    el("div", { class: "wide" }, el("table", {}, el("thead", {}, el("tr", {}, head)),
+      el("tbody", {}, line({ cells: list.names }, { class: "names" }), list.below.slice(0, 5).map((row) => line(row))))),
+    list.asks ? el("div", {}, el("label", {}, "03/04/2025 in this list is ", el("select", { onchange: again((order) => { list.order = order || null; }) },
+      el("option", { value: "" }, "please choose"), el("option", { value: "day", selected: list.order === "day" }, "3 April 2025"), el("option", { value: "month", selected: list.order === "month" }, "4 March 2025")))) : null,
+    list.says.size ? el("div", {}, el("p", {}, "Tick what means that the money did not go out, or came back:"),
+      [...list.says].map(([text, back]) => el("label", { class: "tick" }, el("input", { type: "checkbox", checked: back, onchange: (event) => { list.says.set(text, event.target.checked); show(); } }), ` ${text || "(empty)"}`))) : null,
+    missing ? el("p", { class: "wrong" }, missing) : null);
+}
+
+function finish() {
+  let shows;
+  try {
+    shows = whatWasRead(gather(lists));
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    shows = [el("p", { class: "wrong" }, error.message)];
+  }
+  show(...shows);
+}
+
+function whatWasRead({ payments, unread, twice, returns, statement, vendors, known }) {
+  if (!payments.length) return [el("p", { class: "wrong" }, "There is no payment in these lists.")];
+  const back = payments.filter((one) => one.back), paid = payments.filter((one) => !one.back);
+  const rows = [
+    ["Read", `${plural(payments.length, "payment")} to ${plural(new Set(payments.map((one) => one.who)).size, "vendor")}, from ${inWords(payments[0].day)} to ${inWords(payments.at(-1).day)}`],
+    ["Came back", `${plural(back.length, "payment")}. Not counted from here on`],
+    ["Paid", rupees(paid.reduce((sum, one) => sum + one.paise, 0))],
+    ["Without an account", plural(paid.filter((one) => !one.account).length, "payment")],
+    ["Without an invoice number", plural(paid.filter((one) => !one.invoice).length, "payment")],
+  ];
+  if (twice) rows.push(["In the lists twice", `${plural(twice, "payment")}, with the same bank reference. Counted once`]);
+  if (returns.length) rows.push(["Money back without a payment", `${plural(returns.length, "line")}, first ${returns[0].file}, line ${returns[0].line}`]);
+  if (statement) rows.push(["Bank statement", statement.map(({ from, to }) => `${inWords(from)} to ${inWords(to)}`).join(", ")]);
+  if (vendors.length) rows.push(["Vendor list", plural(vendors.length, "account")]);
+  const blind = paid.filter((one) => !known(one.day)).length;
+  return [
+    el("h2", {}, "What was read"),
+    blind ? el("p", { class: "wrong" }, `For ${plural(blind, "payment")} nothing here says whether the bank sent the money back. Add the bank statement, or a list with the status.`) : null,
+    el("dl", {}, rows.flatMap(([name, value]) => [el("dt", {}, name), el("dd", {}, value)])),
+    el("h3", {}, unread.length ? `Could not be read: ${plural(unread.length, "line")}` : "Every line was read."),
+    unread.length ? el("table", {}, unread.slice(0, 200).map((one) => el("tr", {}, el("td", {}, `${one.file}, line ${one.line}`), el("td", {}, one.what)))) : null,
+    unread.length > 200 ? el("p", {}, `and ${count(unread.length - 200)} more`) : null,
+  ].filter(Boolean);
+}
+
+// A fault of the page itself must not look like "nothing found".
+for (const kind of ["error", "unhandledrejection"]) {
+  addEventListener(kind, (event) => {
+    document.getElementById("end").replaceChildren(el("p", { class: "wrong" }, `The page has a fault, and there is no result: ${(event.reason ?? event.error)?.message}`));
+  });
+}
+
+document.getElementById("go").addEventListener("click", finish);
+draw();
+</script>
+</body>
+</html>
