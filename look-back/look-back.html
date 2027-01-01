@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- No network for this page. A test keeps the two hashes right. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pYCg+Tv9QafmLTbxW/uGlF4FheeWQ6/FkwcFYbtHa1A='; style-src 'sha256-ju5Zl67iYDGs2Anxv6Yh+3PUM7wNDpoLyOj+A63z/uw='; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5YqQyfscgIAxHtfEuafN1DDMhiPW4HzFGXlX2GQSGqQ='; style-src 'sha256-cs7Ok24bdEUzfuHKOh1hxEwePh6QkEKo0vqYkeEjeLU='; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Look back</title>
 <style>
@@ -29,7 +29,39 @@ button, .add { border: 1px solid var(--ink); background: #fff; padding: 7px 16px
 .add:focus-within { outline: 3px solid #2f6fb3; outline-offset: 2px; }
 button.go { background: var(--book); border-color: var(--book); color: #fff; font-weight: 700; padding: 10px 26px; }
 button.go:disabled { background: #fff; border-color: #8a949b; color: var(--quiet); cursor: default; }
-#result { margin-top: 26px; }
+#ask p { margin-top: 6px; }
+#go { margin-top: 18px; }
+#result > .wrong { margin-top: 20px; }
+.reported #top, .reported #lists, .reported #ask { display: none; }
+.reported #end { border: 0; padding: 0; }
+.tools { display: flex; gap: 12px; align-items: center; max-width: none; margin-bottom: 30px; }
+.firm { font-size: 18px; }
+#result > dl { border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--line); padding: 12px 0; margin: 20px 0; }
+.summary { width: 100%; table-layout: fixed; margin-top: 26px; }
+.summary h2 { margin: 0; }
+.summary th { vertical-align: bottom; }
+.summary th:nth-child(2) { width: 8em; }
+.summary th:nth-child(3) { width: 12em; }
+.number { text-align: right; white-space: nowrap; padding-right: 0; }
+article .number { padding-right: 22px; }
+article { border-top: 1.5px solid var(--ink); margin-top: 26px; padding-top: 12px; break-inside: avoid; }
+article table { width: 100%; margin: 6px 0 10px; }
+article p { max-width: 84ch; }
+.marked td { background: var(--mark); }
+.answer { display: flex; align-items: center; margin-top: 10px; max-width: none; }
+.answer input[type=text] { flex: 1; border-width: 0 0 1px; border-radius: 0; }
+#result > section { margin-top: 30px; }
+@page { size: A4; margin: 14mm 13mm 17mm; @bottom-left { content: "A list of questions from the company's own data. Not an audit and not a certificate."; font: 9pt Calibri, Carlito, sans-serif; color: #59636b; } @bottom-right { content: counter(page); font: 9pt Calibri, Carlito, sans-serif; color: #59636b; } }
+@media print {
+  body { border: 0; font-size: 10.5pt; }
+  main { padding: 0; max-width: none; }
+  .tools { display: none; }
+  h1 { font-size: 21pt; }
+  h2 { font-size: 14pt; }
+  h3 { font-size: 12.5pt; }
+  .marked td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  article, .summary { margin-top: 16pt; }
+}
 :focus-visible { outline: 3px solid #2f6fb3; outline-offset: 2px; }
 .file { margin-top: 18px; padding: 14px 0 0 18px; border-left: 3px solid var(--line); }
 .file > div { margin-top: 10px; }
@@ -50,14 +82,19 @@ label.tick { display: inline-block; margin-right: 20px; }
 </head>
 <body>
 <main>
-<header>
+<header id="top">
 <h1>Look back</h1>
 <p>A year of payments to vendors: what should somebody look at again?</p>
 <p class="quiet">The lists stay on this computer. Switch the internet off, and the page still works.</p>
 </header>
 <div id="lists"></div>
 <section id="end">
-<button class="go" id="go">Read the lists</button>
+<div id="ask">
+<h2>The approval limit</h2>
+<p class="quiet">May be left out. Above which amount does somebody higher have to say yes? With more than one: 2,00,000 ; 5,00,000</p>
+<p><label>Rupees <input type="text" id="limits"></label></p>
+<button class="go" id="go">Look back</button>
+</div>
 <div id="result" aria-live="polite"></div>
 </section>
 <noscript>This page needs JavaScript.</noscript>
@@ -632,6 +669,184 @@ function cameBack(read, minus, incoming) {
   }
 }
 
+// ------------------------------------------------------------------------- findings
+
+// An invoice number for comparing, as the bill book does it (cbrain/payments/bills.py):
+// "26-27/0012" is "26-27/12", and it is also "26270012". One list of cases tests both.
+function comparable(invoice) {
+  const signs = invoice.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}\p{M}]+/u);
+  const plain = (text) => text.replace(/\d+/g, (run) => run.replace(/^0+(?=\d)/, ""));
+  return [signs.map(plain).join(""), plain(signs.join(""))];
+}
+
+// In the order of the report. `first` is what should be looked at first.
+const FINDS = {
+  twice: { first: true, name: "One invoice paid twice", needs: "no invoice numbers" },
+  strange: { first: true, name: "One strange account, then back to the old one", needs: "no account numbers" },
+  pieces: { first: true, name: "Cut into pieces under the approval limit", needs: "no approval limit" },
+  changed: { name: "The account changed", needs: "no account numbers" },
+  shared: { name: "One account, two vendor names", needs: "no account numbers" },
+  again: { name: "Same amount in 30 days, without an invoice number" },
+  unlisted: { name: "Not as in the vendor list", needs: "no vendor list" },
+};
+// More than three equal payments are a habit, like rent. A name with more than six
+// accounts stands for many people, like "Salary".
+const HABIT = 3, MANY = 6;
+
+const total = (payments) => payments.reduce((sum, one) => sum + one.paise, 0);
+
+// { findings, left, blind }: what to look at, what was left out and why, and the kinds
+// that these lists say nothing about.
+function lookBack(read, limits) {
+  const paid = read.payments.filter((one) => !one.back), left = [];
+  const accounts = paid.some((one) => one.account);
+  const can = { twice: paid.some((one) => one.invoice), strange: accounts, pieces: limits.length > 0, changed: accounts, shared: accounts, again: true, unlisted: read.vendors.length > 0 };
+  const findings = [...paidTwice(paid, left, read.known), ...moved(paid, left), ...pieces(paid, limits), ...shared(paid), ...again(paid, read.known), ...unlisted(paid, read.vendors)];
+  const order = Object.keys(FINDS);
+  findings.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || b.paise - a.paise);
+  findings.forEach((one, at) => { one.number = at + 1; });
+  return { findings, left, blind: order.filter((kind) => !can[kind]) };
+}
+
+// Same number, and the same amount or up to a tenth less within 120 days: once in full
+// and once after tax was held back. Where the full amount is known, the sum decides.
+function paidTwice(paid, left, known) {
+  const invoices = paid.filter((one) => one.invoice), findings = [], parent = new Map(), summed = new Set();
+  const keys = new Map(invoices.map((one) => [one, comparable(one.invoice)]));
+  let parts = 0;
+  for (const group of groupBy(invoices.filter((one) => one.whole), (one) => `${one.who} ${keys.get(one)[0]} ${one.whole}`).values()) {
+    for (const one of group) summed.add(one);
+    if (total(group) > group[0].whole + 100) findings.push(twiceOf(group, total(group) - group[0].whole, known));
+    else if (group.length > 1) parts++;
+  }
+  const root = (one) => (parent.has(one) ? root(parent.get(one)) : one);
+  const equal = (less, more) => (less.paise === more.paise || (less.paise >= 0.9 * more.paise && Math.abs(daysBetween(less.day, more.day)) <= 120))
+    && !(summed.has(less) && summed.has(more) && less.who === more.who && less.whole === more.whole);
+  for (const owner of [(one) => one.who, (one) => one.account]) {
+    for (const way of [0, 1]) {
+      for (const group of groupBy(invoices.filter(owner), (one) => `${owner(one)} ${keys.get(one)[way]}`).values()) {
+        group.sort((a, b) => a.paise - b.paise);
+        group.forEach((one, at) => {
+          for (const more of group.slice(at + 1, at + 20)) if (equal(one, more) && root(one) !== root(more)) parent.set(root(more), root(one));
+        });
+      }
+    }
+  }
+  for (const group of groupBy(invoices, root).values()) {
+    if (group.length > HABIT) left.push(`${group[0].vendor}: "${group[0].invoice}" stands at ${count(group.length)} payments of the same amount, ${rupees(total(group))} together. Taken for a text, not for an invoice.`);
+    else if (group.length > 1) findings.push(twiceOf(group, total(group) - Math.max(...group.map((one) => one.paise)), known));
+  }
+  for (const group of groupBy(invoices.filter((one) => !summed.has(one)), (one) => `${one.who} ${keys.get(one)[0]}`).values()) {
+    if (group.length > 1 && new Set(group.map(root)).size === group.length) parts++;
+  }
+  if (parts) left.push(`${plural(parts, "invoice")} with more than one payment, of different amounts: taken for instalments.`);
+  return findings;
+}
+
+const several = (lines, field) => new Set(lines.map((one) => one[field])).size > 1;
+const byDay = (a, b) => a.day.localeCompare(b.day) || a.line - b.line;
+
+function twiceOf(lines, paise, known) {
+  lines.sort(byDay);
+  const [first, second] = lines, asks = [];
+  if (several(lines, "firm")) asks.push("Two companies paid it.");
+  if (several(lines, "who")) asks.push("The vendor has two names, and the account is the same.");
+  if (several(lines, "invoice")) asks.push("The invoice number is typed in two ways.");
+  if (first.whole) asks.push(`The invoice is for ${rupees(first.whole)}, and ${rupees(total(lines))} went out.`);
+  else if (several(lines, "paise")) asks.push(`The amounts differ by ${rupees(Math.abs(first.paise - second.paise))}. Was tax held back from one of them?`);
+  if (first.day === second.day && !several(lines, "invoice")) asks.push("Both are of one day: is it one payment that stands in the list twice?");
+  asks.push(...mayBeBack(lines, known), first.whole ? "Ask the vendor for a statement." : "Ask the vendor for a statement: one invoice, two, or two parts of one?");
+  return { kind: "twice", title: `${first.vendor}: one invoice, paid twice?`, lines, marked: new Set(lines.slice(1)), asks: asks.join(" "), paise };
+}
+
+function mayBeBack(lines, known) {
+  const hint = lines.find((one) => one.hint)?.hint;
+  if (hint) return [`${rupees(hint.paise)} came in on ${inWords(hint.day)} (${hint.file}, line ${hint.line}): is that one of these, sent back?`];
+  return lines.every((one) => known(one.day)) ? [] : ["First look whether the bank sent one of them back."];
+}
+
+// A vendor whose money went to more than one account.
+function moved(paid, left) {
+  const findings = [];
+  for (const lines of groupBy(paid.filter((one) => one.account), (one) => one.who).values()) {
+    const accounts = groupBy(lines, (one) => one.account), { vendor } = lines[0];
+    if (accounts.size < 2) continue;
+    if (accounts.size > MANY) {
+      left.push(`${vendor}: ${count(accounts.size)} accounts, ${rupees(total(lines))} together. Taken for a name that stands for many.`);
+      continue;
+    }
+    for (const [account, some] of accounts) {
+      if (some.length > 2) continue;
+      const around = [...accounts.values()].find((other) => other.length > some.length && other[0].day < some[0].day && other.at(-1).day > some.at(-1).day);
+      if (!around) continue;
+      accounts.delete(account);
+      const before = around.findLast((one) => one.day < some[0].day), after = around.find((one) => one.day > some.at(-1).day);
+      findings.push({ kind: "strange", title: `${vendor}: ${some.length === 1 ? "one payment" : "two payments"} to a strange account`, lines: [before, ...some, after], marked: new Set(some), paise: total(some),
+        asks: "Before and after this, the money went to the other account. Who gave the new number, and was the vendor called?" });
+    }
+    if (accounts.size < 2) continue;
+    const [old, ...later] = accounts.values(), beside = later.some((some) => some[0].day < old.at(-1).day);
+    findings.push({ kind: "changed", title: `${vendor}: ${beside ? `${accounts.size} accounts side by side` : "the account changed"}`, lines: [old.at(-1), ...later.map((some) => some[0])].sort(byDay), marked: new Set(later.map((some) => some[0])), paise: total(later.flat()),
+      asks: `${later.map((some) => `${plural(some.length, "payment")}, ${rupees(total(some))} together, to the account of ${inWords(some[0].day)}.`).join(" ")} Who gave the new number, and was the vendor called on a number that you had before?` });
+  }
+  return findings;
+}
+
+// Payments of one day to one vendor, two of them close under the limit, together above it.
+function pieces(paid, limits) {
+  const findings = [];
+  for (const group of groupBy(paid, (one) => `${one.firm} ${one.who} ${one.day}`).values()) {
+    const limit = limits.find((most) => group.filter((one) => one.paise <= most && one.paise >= 0.9 * most).length > 1);
+    if (!limit) continue;
+    const lines = group.filter((one) => one.paise <= limit).sort(byDay);
+    findings.push({ kind: "pieces", title: `${lines[0].vendor}: ${count(lines.length)} payments on one day`, lines, marked: new Set(lines), paise: total(lines),
+      asks: `Each is within the limit of ${rupees(limit)}, and together they are ${rupees(total(lines))}. Was it one order, and who approved it?` });
+  }
+  return findings;
+}
+
+function shared(paid) {
+  const findings = [];
+  for (const group of groupBy(paid.filter((one) => one.account), (one) => one.account).values()) {
+    const names = [...groupBy(group, (one) => one.who).values()].sort((a, b) => total(b) - total(a));
+    if (names.length < 2) continue;
+    findings.push({ kind: "shared", title: `One account: ${names.map((some) => some[0].vendor).slice(0, 4).join(", ")}${names.length > 4 ? ", …" : ""}`, lines: names.map((some) => some[0]).sort(byDay), marked: new Set(), paise: total(names.slice(1).flat()),
+      asks: `${names.map((some) => `${some[0].vendor}: ${plural(some.length, "payment")}, ${rupees(total(some))}.`).join(" ")} Is it one vendor, written in two ways? If not, why one account?` });
+  }
+  return findings;
+}
+
+function again(paid, known) {
+  const findings = [];
+  for (const group of groupBy(paid, (one) => `${one.firm} ${one.who} ${one.paise}`).values()) {
+    if (group.length < 2 || group.length > HABIT) continue;
+    const lines = new Set();
+    for (const [at, one] of group.entries()) {
+      const next = group[at + 1];
+      if (next && daysBetween(one.day, next.day) <= 30 && !(one.invoice && next.invoice)) lines.add(one).add(next);
+    }
+    if (!lines.size) continue;
+    const some = [...lines];
+    findings.push({ kind: "again", title: `${some[0].vendor}: the same amount again`, lines: some, marked: new Set(some.slice(1)), paise: total(some.slice(1)),
+      asks: [...mayBeBack(some, known), "One of them names no invoice. Are they for the same thing?"].join(" ") });
+  }
+  return findings;
+}
+
+function unlisted(paid, vendors) {
+  if (!vendors.length) return [];
+  const accounts = groupBy(vendors.filter((one) => one.account), (one) => one.account), names = groupBy(vendors, (one) => one.who), findings = [];
+  for (const group of groupBy(paid, (one) => one.who).values()) {
+    const mine = names.get(group[0].who), odd = group.filter((one) => !mine || (one.account && !mine.some((entry) => entry.account === one.account)));
+    if (!odd.length) continue;
+    const first = [...groupBy(odd, (one) => one.account).values()].map((some) => some[0]), { vendor } = group[0];
+    const others = [...new Set(first.flatMap((one) => accounts.get(one.account) ?? []).map((entry) => entry.name))];
+    findings.push({ kind: "unlisted", title: `${vendor}: ${mine ? "another account than in the vendor list" : "not in the vendor list"}`, lines: first, marked: new Set(), paise: total(odd),
+      asks: `${plural(odd.length, "payment")}, ${rupees(total(odd))} together.${others.length ? ` The list has this account for ${others.join(", ")}.` : ""} Who added ${mine ? "the account" : "this vendor"}, and when?` });
+  }
+  return findings;
+}
+
 // ------------------------------------------------------------------------- the screen
 
 const count = (number) => number.toLocaleString("en-IN");
@@ -703,39 +918,121 @@ function card(kind, list) {
 }
 
 function finish() {
-  let shows;
   try {
-    shows = whatWasRead(gather(lists));
+    const limits = readLimits(document.getElementById("limits").value), read = gather(lists);
+    if (!read.payments.length) throw new Refused("There is no payment in these lists.");
+    show(...report(read, lookBack(read, limits)));
+    document.body.className = "reported";
+    scrollTo(0, 0);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    shows = [el("p", { class: "wrong" }, error.message)];
+    show(el("p", { class: "wrong" }, error.message));
   }
-  show(...shows);
 }
 
-function whatWasRead({ payments, unread, twice, returns, statement, vendors, known }) {
-  if (!payments.length) return [el("p", { class: "wrong" }, "There is no payment in these lists.")];
-  const back = payments.filter((one) => one.back), paid = payments.filter((one) => !one.back);
+// The highest one first.
+function readLimits(text) {
+  try {
+    const limits = text.split(";").filter((one) => one.trim()).map(readPaise);
+    if (limits.some((one) => one <= 0)) throw new Unread();
+    return limits.sort((a, b) => b - a);
+  } catch (error) {
+    if (!(error instanceof Unread)) throw error;
+    throw new Refused("The approval limits are amounts, like 2,00,000 ; 5,00,000.");
+  }
+}
+
+// ------------------------------------------------------------------------- the report
+
+const NOTE = "A list of questions from the company's own data. Not an audit and not a certificate.";
+const ANSWERS = ["In order", "Money to get back", "Look further"];
+
+function report(read, { findings, left, blind }) {
+  const { payments, unread } = read, firms = [...new Set(payments.map((one) => one.firm).filter(Boolean))];
+  const unsure = payments.filter((one) => !one.back && !read.known(one.day)).length;
+  const back = () => { document.body.className = ""; show(); };
+  return [
+    el("p", { class: "tools" }, el("button", { onclick: back }, "Back to the lists"), el("button", { onclick: () => print() }, "Print, or save as PDF"), el("button", { onclick: () => save("look-back.csv", sheet(findings)) }, "Save as a sheet"),
+      el("span", { class: "quiet" }, "Print or save before you go back: the answers are kept nowhere.")),
+    el("h1", {}, `Vendor payments, ${inWords(payments[0].day)} to ${inWords(payments.at(-1).day)}`),
+    firms.length ? el("p", { class: "firm" }, firms.join(", ")) : null,
+    el("p", { class: "quiet" }, NOTE),
+    whatWasRead(read),
+    unsure ? el("p", { class: "wrong" }, `For ${plural(unsure, "payment")} nothing here says whether the bank sent the money back. Such a payment, made again, looks as if it was paid twice. The bank statement settles it.`) : null,
+    summary("Look at these first", true, findings, blind),
+    summary("Often in order", false, findings, blind),
+    findings.map((one) => finding(one, firms.length > 1)),
+    left.length ? el("section", {}, el("h2", {}, "Left out"), left.map((one) => el("p", {}, one))) : null,
+    unread.length ? el("section", {}, el("h2", {}, `Could not be read: ${plural(unread.length, "line")}`), el("table", {}, unread.map((one) => el("tr", {}, el("td", {}, `${one.file}, line ${one.line}`), el("td", {}, one.what))))) : null,
+  ].flat().filter(Boolean);
+}
+
+function whatWasRead({ payments, unread, twice, returns, statement, vendors }) {
+  const paid = payments.filter((one) => !one.back), back = payments.length - paid.length;
   const rows = [
-    ["Read", `${plural(payments.length, "payment")} to ${plural(new Set(payments.map((one) => one.who)).size, "vendor")}, from ${inWords(payments[0].day)} to ${inWords(payments.at(-1).day)}`],
-    ["Came back", `${plural(back.length, "payment")}. Not counted from here on`],
-    ["Paid", rupees(paid.reduce((sum, one) => sum + one.paise, 0))],
+    ["Read", `${plural(payments.length, "payment")} to ${plural(new Set(payments.map((one) => one.who)).size, "vendor")}`],
+    ["Came back", `${plural(back, "payment")}${back ? ", not looked at any further" : ""}`],
+    ["Paid", rupees(total(paid))],
     ["Without an account", plural(paid.filter((one) => !one.account).length, "payment")],
     ["Without an invoice number", plural(paid.filter((one) => !one.invoice).length, "payment")],
+    ["Could not be read", `${plural(unread.length, "line")}${unread.length ? ", at the end of this report" : ""}`],
   ];
   if (twice) rows.push(["In the lists twice", `${plural(twice, "payment")}, with the same bank reference. Counted once`]);
   if (returns.length) rows.push(["Money back without a payment", `${plural(returns.length, "line")}, first ${returns[0].file}, line ${returns[0].line}`]);
   if (statement) rows.push(["Bank statement", statement.map(({ from, to }) => `${inWords(from)} to ${inWords(to)}`).join(", ")]);
-  if (vendors.length) rows.push(["Vendor list", plural(vendors.length, "account")]);
-  const blind = paid.filter((one) => !known(one.day)).length;
-  return [
-    el("h2", {}, "What was read"),
-    blind ? el("p", { class: "wrong" }, `For ${plural(blind, "payment")} nothing here says whether the bank sent the money back. Add the bank statement, or a list with the status.`) : null,
-    el("dl", {}, rows.flatMap(([name, value]) => [el("dt", {}, name), el("dd", {}, value)])),
-    el("h3", {}, unread.length ? `Could not be read: ${plural(unread.length, "line")}` : "Every line was read."),
-    unread.length ? el("table", {}, unread.slice(0, 200).map((one) => el("tr", {}, el("td", {}, `${one.file}, line ${one.line}`), el("td", {}, one.what)))) : null,
-    unread.length > 200 ? el("p", {}, `and ${count(unread.length - 200)} more`) : null,
-  ].filter(Boolean);
+  if (vendors.length) rows.push(["Vendor list", plural(vendors.length, "line")]);
+  return el("dl", {}, rows.flatMap(([name, value]) => [el("dt", {}, name), el("dd", {}, value)]));
+}
+
+// "Not looked at" is not the same as none.
+function summary(title, first, findings, blind) {
+  const kinds = Object.entries(FINDS).filter(([, kind]) => Boolean(kind.first) === first);
+  return el("table", { class: "summary" }, el("thead", {}, el("tr", {}, el("th", {}, el("h2", {}, title)), el("th", { class: "number" }, "Findings"), el("th", { class: "number" }, "Amount to ask about"))),
+    el("tbody", {}, kinds.map(([kind, { name, needs }]) => {
+      const some = findings.filter((one) => one.kind === kind);
+      return el("tr", {}, el("td", {}, name), blind.includes(kind) ? el("td", { colspan: 2, class: "number quiet" }, `not looked at: ${needs}`)
+        : [el("td", { class: "number" }, count(some.length)), el("td", { class: "number" }, rupees(total(some)))]);
+    })));
+}
+
+function finding(one, firms) {
+  const names = several(one.lines, "vendor"), digits = enoughDigits(one.lines), answer = one.answer = { says: "", note: "" };
+  return el("article", {}, el("h3", {}, `${one.number}. ${one.title}`),
+    el("table", {}, one.lines.map((line) => el("tr", { class: one.marked.has(line) ? "marked" : "" },
+      el("td", {}, inWords(line.day)), firms ? el("td", {}, line.firm) : null, names ? el("td", {}, line.vendor) : null,
+      el("td", {}, line.invoice || "no invoice number"), el("td", {}, lastDigits(line.account, digits)), el("td", { class: "number" }, rupees(line.paise)), el("td", { class: "quiet" }, `${line.file}, line ${line.line}`)))),
+    el("p", {}, one.asks),
+    el("p", { class: "answer" }, ANSWERS.map((words) => el("label", { class: "tick" }, el("input", { type: "radio", name: `answer-${one.number}`, onchange: () => { answer.says = words; } }), ` ${words}`)),
+      el("input", { type: "text", "aria-label": `Note on ${one.number}`, onchange: (event) => { answer.note = event.target.value; } })));
+}
+
+// Four digits, or as many as it takes to tell the accounts of one finding apart.
+function enoughDigits(lines) {
+  const accounts = new Set(lines.map((one) => one.account));
+  let digits = 4;
+  while (digits < 18 && new Set([...accounts].map((one) => one.slice(-digits))).size < accounts.size) digits++;
+  return digits;
+}
+
+const lastDigits = (account, digits) => (account ? `…${account.slice(-digits)}` : "no account");
+
+function sheet(findings) {
+  // Excel must not take a vendor's name for a formula.
+  const cell = (value) => `"${String(value).replace(/^[=+\-@\t]/, "'$&").replaceAll('"', '""')}"`;
+  const rows = [["Finding", "Kind", "Company", "Vendor", "Day", "Invoice", "Account", "Amount", "File", "Line", "Question", "Answer", "Note"]];
+  for (const one of findings) {
+    const digits = enoughDigits(one.lines);
+    for (const line of one.lines) {
+      rows.push([one.number, FINDS[one.kind].name, line.firm, line.vendor, line.day, line.invoice, lastDigits(line.account, digits), (line.paise / 100).toFixed(2), line.file, line.line, one.asks, one.answer.says, one.answer.note]);
+    }
+  }
+  return `\ufeff${rows.map((row) => row.map(cell).join(",")).join("\r\n")}\r\n`;
+}
+
+function save(name, text) {
+  const link = el("a", { download: name, href: URL.createObjectURL(new Blob([text], { type: "text/csv" })) });
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 // A fault of the page itself must not look like "nothing found".
@@ -746,6 +1043,7 @@ for (const kind of ["error", "unhandledrejection"]) {
 }
 
 document.getElementById("go").addEventListener("click", finish);
+document.getElementById("limits").addEventListener("change", () => show());
 draw();
 </script>
 </body>
