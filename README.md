@@ -111,6 +111,9 @@ main
 - One finger on the phone stops everything. Two people start it again
 - It can only observe at first, and counts how often it asked for nothing
 - `cbrain-desk export` writes a register for the auditor, with the signed papers
+- `look-back/look-back.html` looks at the payments of last year: one page that a finance
+  office opens without installing anything and with the internet off
+  ([`docs/look-back.md`](docs/look-back.md))
 
 ### Guards
 

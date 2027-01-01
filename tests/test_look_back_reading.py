@@ -77,7 +77,13 @@ def test_the_page_never_leads_elsewhere_and_makes_no_page_of_a_cell() -> None:
     """The policy cannot forbid a page to send its reader to another address."""
     text = PAGE.read_text(encoding="utf-8")
     assert not re.search(r"https?:|//[a-z]+\.", text)
-    for word in ("location", "href", "open(\"", "innerHTML", "eval(", "cookie",
+    # The one address on the page is a sheet that it makes and saves itself.
+    assert re.findall(r".*href.*", text) == [
+        '  const link = el("a", { download: name, href: URL.createObjectURL('
+        'new Blob([text], { type: "text/csv" })) });',
+        "  URL.revokeObjectURL(link.href);",
+    ]
+    for word in ("location", "open(\"", "innerHTML", "eval(", "cookie",
                  "insertAdjacent", "document.write", "localStorage"):  # fmt: skip
         assert word not in text, word
 
@@ -130,7 +136,9 @@ def test_nothing_reaches_a_server_that_listens(browser: Any) -> None:
 def test_a_file_of_each_program_is_read_the_same(page: LookBack, program: str) -> None:
     name = f"{program}.xlsx"
     page.give(name, (DATA / name).read_bytes())
-    assert "3 payments to 3 vendors, from 3 Apr 2025 to 31 Dec 2025" in page.read()
+    said = page.read()
+    assert "3 payments to 3 vendors" in said
+    assert "Vendor payments, 3 Apr 2025 to 31 Dec 2025" in said
     found = [
         [one[key] for key in ("line", "day", "vendor", "account", "invoice", "paise")]
         for one in page.payments()
@@ -216,7 +224,7 @@ def test_a_file_that_is_no_list_is_refused(
 ) -> None:
     page.give(name, content)
     assert says in page.wrong()
-    assert page.page.get_by_role("button", name="Read the lists").is_disabled()
+    assert page.page.get_by_role("button", name="Look back").is_disabled()
 
 
 @with_browser
@@ -303,7 +311,7 @@ def test_the_day_is_read_in_the_ways_that_lists_write_it(page: LookBack) -> None
 def test_a_day_that_could_be_two_is_asked_for(page: LookBack) -> None:
     page.give("a.csv", csv(good(1, Date="03/04/2025"), good(2, Date="05/06/2025")))
     assert "Say how the days are written" in page.wrong()
-    assert page.page.get_by_role("button", name="Read the lists").is_disabled()
+    assert page.page.get_by_role("button", name="Look back").is_disabled()
     asks = page.page.get_by_label("03/04/2025 in this list is")
     asks.select_option(label="4 March 2025")
     assert [one["day"] for one in page.payments()] == ["2025-03-04", "2025-05-06"]
@@ -390,7 +398,7 @@ def test_too_much_that_cannot_be_read_ends_it(page: LookBack) -> None:
     said = page.read()
     assert "2 of 39 lines cannot be read" in said
     assert '2 times, first in line 9: "5 lakh" is no amount' in said
-    assert "What was read" not in said
+    assert "Vendor payments" not in said
     page.page.get_by_role("button", name="Take away").click()
     page.give("b.csv", csv(*(bad.get(n, good(n)) for n in range(40))))
     assert "38 payments" in page.read()
@@ -425,7 +433,7 @@ def test_headings_totals_and_repeated_names_are_no_payments(page: LookBack) -> N
     ]
     page.give("a.xlsx", xlsx(*rows))
     said = page.read()
-    assert "2 payments" in said and "Every line was read" in said
+    assert "2 payments" in said and re.search(r"Could not be read\s+0 lines", said)
     assert [one["line"] for one in page.payments()] == [4, 7]
 
 
@@ -504,7 +512,7 @@ def test_a_click_right_after_typing_is_not_lost(page: LookBack) -> None:
     page.give("a.csv", csv(good(1), good(2)))
     page.page.get_by_label("The names of the columns are in line").fill("1")
     page.page.get_by_label("Company").type("Example Steel")
-    page.page.get_by_role("button", name="Read the lists").click()
+    page.page.get_by_role("button", name="Look back").click()
     assert "2 payments" in page.page.locator("#result").inner_text()
 
 
@@ -513,7 +521,7 @@ def test_a_fault_of_the_page_does_not_look_like_nothing_found(browser: Any) -> N
     look = LookBack(browser)
     look.page.evaluate("setTimeout(() => { null.x; })")
     playwright_api.expect(look.page.locator("#end")).to_contain_text("has a fault")
-    assert look.page.get_by_role("button", name="Read the lists").count() == 0
+    assert look.page.get_by_role("button", name="Look back").count() == 0
     look.context.close()
 
 
@@ -527,11 +535,10 @@ def test_the_status_says_what_came_back_if_a_person_says_so(page: LookBack) -> N
     rows = [good(1), good(2, Status="Returned by bank"), good(3, Status="Hold")]
     page.give("a.csv", csv(*rows))
     said = page.read()
-    assert re.search(r"Came back\s+1 payment\.", said)
+    assert re.search(r"Came back\s+1 payment, not looked at", said)
     assert re.search(r"Paid\s+₹2,004", said)
     page.page.get_by_label("Hold").check()
-    assert page.page.locator("#result").inner_text() == ""  # that was before the tick
-    assert re.search(r"Came back\s+2 payments\.", page.read())
+    assert re.search(r"Came back\s+2 payments", page.read())
 
 
 @with_browser
@@ -643,7 +650,7 @@ def test_a_minus_takes_the_vendors_last_payment_of_that_amount_back(
     page.give("a.csv", csv(*(row[:6] for row in rows), head=HEAD[:6]))
     said = page.read()
     assert "nothing here says" not in said
-    assert re.search(r"Came back\s+1 payment\.", said)
+    assert re.search(r"Came back\s+1 payment, not looked at", said)
     assert re.search(r"Money back without a payment\s+1 line, first a.csv, l", said)
     back = [one["line"] for one in page.payments() if one["back"]]
     assert back == [3]
@@ -667,7 +674,7 @@ def test_the_vendor_list_is_read(page: LookBack) -> None:
         csv(["Sample Vendor 1", "00050100000000001"], head=["Name", "A/c No"]),
         kind="vendors",
     )
-    assert re.search(r"Vendor list\s+1 account", page.read())
+    assert re.search(r"Vendor list\s+1 line", page.read())
     (one,) = page.gathered()["vendors"]
     assert (one["who"], one["account"]) == ("samplevendor1", "50100000000001")
 

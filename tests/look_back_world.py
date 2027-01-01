@@ -56,12 +56,37 @@ class LookBack:
         text: str = self.page.locator(f"#{kind} .wrong").last.inner_text()
         return text
 
-    def read(self) -> str:
-        """What the page says after the button."""
-        self.page.get_by_role("button", name="Read the lists").click()
+    def report(self) -> str:
+        """What stands on the screen after the button."""
+        self.page.get_by_role("button", name="Look back").click()
         text: str = self.page.locator("#result").inner_text()
         assert self.errors == []
         return text
+
+    def read(self) -> str:
+        """The report, and back to the lists."""
+        text = self.report()
+        if "Back to the lists" in text:
+            self.page.get_by_role("button", name="Back to the lists").click()
+        return text
+
+    def look(self, limits: str = "") -> dict[str, Any]:
+        """The findings as data. A payment is the line that it stands in."""
+        text = self.page.evaluate(
+            """(limits) => {
+              const { findings, left, blind } =
+                lookBack(gather(lists), readLimits(limits));
+              const lines = (some) => [...some].map((one) => one.line);
+              return JSON.stringify({ left, blind, findings: findings.map((one) => ({
+                ...one, lines: lines(one.lines), marked: lines(one.marked) })) });
+            }""",
+            limits,
+        )
+        found: dict[str, Any] = json.loads(text)
+        return found
+
+    def kinds(self, limits: str = "") -> list[tuple[str, list[int]]]:
+        return [(one["kind"], one["lines"]) for one in self.look(limits)["findings"]]
 
     def gathered(self) -> dict[str, Any]:
         """What the page made of the lists, as data."""

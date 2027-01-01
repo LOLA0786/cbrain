@@ -239,6 +239,7 @@ jobs:
           uv run python -m pytest -q
           tests/test_desk_browser.py tests/test_payments_browser.py
           tests/test_memory_browser.py tests/test_look_back_reading.py
+          tests/test_look_back_findings.py
 
   isolation:
     name: isolation
